@@ -883,7 +883,7 @@ function competitorAdsPage(days, client, res) {
     const ads = [...c.ads].sort((a, b) => stamp(b.last) - stamp(a.last)).slice(0, 12);
     const name = (c.ads[0] && c.ads[0].advertiser) || '';
     const head = `<div class="src"><h2>${esc(c.domain)}${c.domain === site ? ' <span class="tag">You</span>' : ''}</h2>${name ? `<span class="sub">Advertiser: ${esc(name)}</span>` : ''}</div>`;
-    if (!c.ads.length) return `<section>${head}<div class="card"><p class="empty">${c.note ? `The check could not be completed: ${esc(c.note)}.` : 'No Google ads found for this site. It may not advertise on Google, or it may advertise under a different company name.'}</p></div></section>`;
+    if (!c.ads.length) return `<section>${head}<div class="card"><p class="empty">${c.note && !/no search results/i.test(c.note) ? `The check could not be completed: ${esc(c.note)}.` : 'No Google ads found for this site. It may not advertise on Google, or it may advertise under a different company name.'}</p></div></section>`;
     const cards = ads.map((a) => {
       const img = safeUrl(a.img, ['tpc.googlesyndication.com']);
       const link = safeUrl(a.url, ['adstransparency.google.com']);
