@@ -4,16 +4,21 @@
 // Environment variables:
 //   DASHBOARD_PASSWORD  the password for signing in (set this in Render, never in code)
 //   WINDSOR_API_KEY     Windsor.ai API key used to read GA4, Search Console, Google Ads and Meta Ads
+//   SEO_URL, SEO_KEY    where the monthly keyword ranking and ChatGPT prompt results are stored
 //   SESSION_SECRET      optional; if unset, sessions reset whenever the app restarts
 //   WINDSOR_BASE        optional; only for local testing against a mock
 'use strict';
 
 const http = require('node:http');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const PORT = Number(process.env.PORT || 3000);
 const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const WINDSOR_KEY = process.env.WINDSOR_API_KEY || '';
+const SEO_URL = process.env.SEO_URL || '';
+const SEO_KEY = process.env.SEO_KEY || '';
 const WINDSOR_BASE = process.env.WINDSOR_BASE || 'https://connectors.windsor.ai';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_HOURS = 12;
@@ -236,6 +241,11 @@ const CSS2 = `
 .chart text { fill:var(--muted); font-size:11px; font-family:inherit; }
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
+.move { font-weight:600; white-space:nowrap; }
+.score { border-radius:999px; }
+td.page:first-child { min-width:240px; }
+.move.up { color:#8EF0B4; }
+.move.down { color:var(--bad); }
 
 /* Liquid glass: soft colour behind, frosted translucent panels in front */
 body { background:#001a1d; min-height:100vh; }
@@ -426,13 +436,14 @@ function table(head, rows, empty = 'Nothing in this period.') {
 }
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
-const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads']];
-function shell(path, days, client, title, lede, body) {
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts']];
+function shell(path, days, client, title, lede, body, monthly) {
   const r = ranges(days);
+  const intro = monthly ? `${esc(client.name)} · ${lede}` : `${esc(client.name)} · ${esc(fmtDay(r.cur[0]))} to ${esc(fmtDay(r.cur[1]))}, compared with the ${days} days before. ${lede}`;
+  const tools = monthly ? '' : `<div class="tools">${PERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="${path}?days=${p}"${p === days ? ' aria-current="true"' : ''}>${p} days</a>`).join('')}</div>`;
   return page(`${title} · ${client.name}`, `<div class="wrap">
     <div class="brand">${logo}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div>
-    <div class="top"><div><h1>${esc(title)}</h1><p class="lede">${esc(client.name)} · ${esc(fmtDay(r.cur[0]))} to ${esc(fmtDay(r.cur[1]))}, compared with the ${days} days before. ${lede}</p></div>
-      <div class="tools">${PERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="${path}?days=${p}"${p === days ? ' aria-current="true"' : ''}>${p} days</a>`).join('')}</div></div>
+    <div class="top"><div><h1>${esc(title)}</h1><p class="lede">${intro}</p></div>${tools}</div>
     <nav class="nav" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
     ${body}</div>`);
 }
@@ -531,6 +542,110 @@ function metaPage(days, client, r) {
   return shell('/meta-ads', days, client, 'Meta Ads', '', body);
 }
 
+// ---------- monthly SEO data (keyword rankings and ChatGPT prompts) ----------
+
+const MARKET_NAMES = { uae_en: 'UAE · English', uae_ar: 'UAE · Arabic', ksa_en: 'KSA · English', ksa_ar: 'KSA · Arabic' };
+let seoCache = null;
+async function seoCall(query, options = {}) {
+  let res;
+  try {
+    res = await fetch(`${SEO_URL}${query}`, { ...options, headers: { 'x-seo-key': SEO_KEY, 'content-type': 'application/json' }, signal: AbortSignal.timeout(60000) });
+  } catch { throw new Error('Could not reach the SEO data store'); }
+  if (!res.ok) throw new Error(`The SEO data store answered with status ${res.status}`);
+  return res.json();
+}
+async function seoReport() {
+  if (seoCache && Date.now() - seoCache.at < 5 * 60000) return { ok: true, data: seoCache.data };
+  try { const data = await seoCall(''); seoCache = { at: Date.now(), data }; return { ok: true, data }; } catch (e) { console.error(`[seo] ${e.message}`); return { ok: false, error: e.message }; }
+}
+// The keyword and prompt lists live in data/. Each start syncs them to the store.
+async function seedSeo() {
+  if (!SEO_URL || !SEO_KEY) return;
+  try {
+    const read = (f) => JSON.parse(fs.readFileSync(path.join(__dirname, 'data', f), 'utf8'));
+    const k = read('keywords.json'); const p = read('prompts.json');
+    const out = await seoCall('?action=seed', { method: 'POST', body: JSON.stringify({ baseline_month: k.baseline_month, baseline_checked: k.baseline_checked, keywords: k.keywords, prompts: p.prompts }) });
+    console.log(`[seo] lists synced: ${out.keywords} keywords, ${out.prompts} prompts`);
+    seoCache = null;
+  } catch (e) { console.error(`[seo] list sync failed: ${e.message}`); }
+}
+
+const fmtMonth = (s) => (s ? new Date(`${String(s).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '');
+function marketPills(pathname, market, days) {
+  const all = [['all', 'All markets'], ...Object.entries(MARKET_NAMES)];
+  return `<div class="nav" role="group" aria-label="Market">${all.map(([id, label]) => `<a class="pill${id === market ? ' on' : ''}" href="${pathname}?market=${id}&days=${days}"${id === market ? ' aria-current="true"' : ''}>${esc(label)}</a>`).join('')}</div>`;
+}
+function rankChange(k) {
+  if (!k.has_prev) return '<span class="dim">—</span>';
+  if (k.position == null && k.prev_position == null) return '<span class="dim">—</span>';
+  if (k.position == null) return `<span class="move down">Dropped out (was ${num(k.prev_position)})</span>`;
+  if (k.prev_position == null) return '<span class="move up">New in top 30</span>';
+  const d = k.prev_position - k.position;
+  if (d === 0) return '<span class="dim">No change</span>';
+  return d > 0 ? `<span class="move up">▲ ${num(d)}</span>` : `<span class="move down">▼ ${num(-d)}</span>`;
+}
+const pathOf = (u) => { try { const x = new URL(u); return decodeURI(x.pathname) || '/'; } catch { return ''; } };
+
+function rankingsPage(days, client, res, market) {
+  const title = 'Keyword rankings';
+  if (!res.ok) return shell('/rankings', days, client, title, 'Checked on Google once a month.', failed(title, res), true);
+  const all = res.data.rankings || [];
+  const rows = market === 'all' ? all : all.filter((k) => k.market === market);
+  const checked = rows.filter((k) => k.month);
+  const latest = checked.map((k) => k.month).sort().pop();
+  const fresh = checked.filter((k) => k.status === 'done').length;
+  const within = (n) => checked.filter((k) => k.position != null && k.position <= n).length;
+  const up = rows.filter((k) => k.has_prev && k.position != null && (k.prev_position == null || k.position < k.prev_position)).length;
+  const down = rows.filter((k) => k.has_prev && k.prev_position != null && (k.position == null || k.position > k.prev_position)).length;
+  const pending = Number(res.data.rank_pending || 0);
+  const lede = fresh
+    ? `Position on Google for each keyword, top 30 results, checked once a month. Latest check: ${esc(fmtMonth(latest))}.`
+    : 'Position on Google for each keyword. The first monthly check has not run yet, so these are the February 2026 positions from the SEO sheet.';
+  const notice = pending ? `<div class="card"><p class="lede">This month's check is in progress: ${num(pending)} keywords still to come. Results fill in over the next hour.</p></div>` : '';
+  const body = `${marketPills('/rankings', market, days)}${notice}
+    <div class="tiles">${tile('Keywords tracked', num(rows.length))}${tile('In the top 3', num(within(3)))}${tile('In the top 10', num(within(10)))}${tile('In the top 30', num(within(30)))}${tile('Moved up', num(up))}${tile('Moved down', num(down))}</div>
+    <div class="card"><h2>Keywords</h2><p class="note">Change compares with the previous check. A dash under Position means the site was not in the top 30.</p>${table(
+    [['Keyword'], ...(market === 'all' ? [['Market']] : []), ['Position', 1], ['Change', 1], ['Monthly searches', 1], ['Ranking page']],
+    rows.map((k) => [esc(k.keyword), ...(market === 'all' ? [esc(MARKET_NAMES[k.market] || k.market)] : []), k.position != null ? num(k.position) : '<span class="dim">—</span>', rankChange(k), k.search_volume != null ? num(k.search_volume) : '<span class="dim">—</span>', k.url ? `<a href="${esc(k.url)}" rel="noopener noreferrer" target="_blank">${esc(pathOf(k.url))}</a>` : '<span class="dim">—</span>']),
+    'No keywords in this market.')}</div>`;
+  return shell('/rankings', days, client, title, lede, body, true);
+}
+
+function promptsPage(days, client, res, market) {
+  const title = 'ChatGPT prompts';
+  if (!res.ok) return shell('/chatgpt', days, client, title, 'Checked on ChatGPT once a month.', failed(title, res), true);
+  const all = res.data.prompts || [];
+  const rows = market === 'all' ? all : all.filter((p) => p.market === market);
+  const done = rows.filter((p) => p.status === 'done');
+  const latest = done.map((p) => p.month).sort().pop();
+  const mentioned = done.filter((p) => p.mentioned);
+  const placed = mentioned.filter((p) => p.position != null);
+  const pending = Number(res.data.prompt_pending || 0);
+  const lede = done.length
+    ? `Whether ChatGPT names ${esc(client.name)} when asked these non-branded questions. Checked once a month with web search on. Latest check: ${esc(fmtMonth(latest))}.`
+    : `Whether ChatGPT names ${esc(client.name)} when asked these non-branded questions. The first monthly check has not run yet.`;
+  const notice = pending ? `<div class="card"><p class="lede">This month's check is in progress: ${num(pending)} prompts still to come.</p></div>` : '';
+  const state = (p) => {
+    if (p.status === 'failed') return '<span class="dim">Check failed</span>';
+    if (p.status !== 'done') return '<span class="dim">Not checked yet</span>';
+    return p.mentioned ? '<span class="score warm">Mentioned</span>' : '<span class="score cold">Not mentioned</span>';
+  };
+  const trend = (p) => {
+    if (p.status !== 'done' || p.prev_mentioned == null) return '<span class="dim">—</span>';
+    if (p.mentioned && !p.prev_mentioned) return '<span class="move up">Newly mentioned</span>';
+    if (!p.mentioned && p.prev_mentioned) return '<span class="move down">No longer mentioned</span>';
+    return '<span class="dim">No change</span>';
+  };
+  const others = (p) => { const list = (p.brands || []).filter((b) => !/prez\s?lab/i.test(b)).slice(0, 5); return list.length ? esc(list.join(', ')) : '<span class="dim">—</span>'; };
+  const body = `${marketPills('/chatgpt', market, days)}${notice}
+    <div class="tiles">${tile('Prompts tracked', num(rows.length))}${tile('Mentioned in', done.length ? `${num(mentioned.length)} of ${num(done.length)}` : '—')}${tile('Mention rate', done.length ? pct(mentioned.length / done.length, 0) : '—')}${tile('Site cited as a source', done.length ? num(done.filter((p) => p.cited).length) : '—')}${tile('Average place when named', placed.length ? dec(placed.reduce((a, p) => a + p.position, 0) / placed.length) : '—')}</div>
+    <div class="card"><h2>Prompts</h2><p class="note">Place is the order in which ChatGPT named ${esc(client.name)} among the companies in its answer. ChatGPT's answers vary from one ask to the next, so treat a single month as a sample.</p>${table(
+    [['Prompt'], ...(market === 'all' ? [['Market']] : []), ['Result'], ['Place', 1], ['Source cited'], ['Since last month'], ['Other companies named']],
+    rows.map((p) => [`<span dir="auto">${esc(p.prompt)}</span>`, ...(market === 'all' ? [esc(MARKET_NAMES[p.market] || p.market)] : []), state(p), p.position != null ? num(p.position) : '<span class="dim">—</span>', p.status === 'done' ? (p.cited ? 'Yes' : 'No') : '<span class="dim">—</span>', trend(p), others(p)]),
+    'No prompts in this market.')}</div>`;
+  return shell('/chatgpt', days, client, title, lede, body, true);
+}
+
 // ---------- server ----------
 
 const ROUTES = { '/ga4': ['ga4', ga4Page], '/search-console': ['gsc', gscPage], '/google-ads': ['ads', adsPage], '/meta-ads': ['meta', metaPage] };
@@ -567,6 +682,12 @@ const server = http.createServer(async (req, res) => {
       const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
       return send(res, 200, overviewPage(days, client, { ga4, gsc, ads, meta }));
     }
+    if (url.pathname === '/rankings' || url.pathname === '/chatgpt') {
+      if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
+      const market = MARKET_NAMES[url.searchParams.get('market')] ? url.searchParams.get('market') : 'all';
+      const render = url.pathname === '/rankings' ? rankingsPage : promptsPage;
+      return send(res, 200, render(days, client, await seoReport(), market));
+    }
     const route = ROUTES[url.pathname];
     if (route) return send(res, 200, route[1](days, client, await safe(route[0], client, r)));
     return send(res, 404, page('Not found', '<div class="wrap"><div class="card"><h1>Not found</h1><p class="lede"><a href="/">Back to the overview</a></p></div></div>'));
@@ -575,4 +696,4 @@ const server = http.createServer(async (req, res) => {
     return send(res, 500, page('Something went wrong', '<div class="wrap"><div class="card"><h1>Something went wrong</h1><p class="lede">Please try again in a minute.</p></div></div>'));
   }
 });
-server.listen(PORT, () => console.log(`Marketing reports listening on ${PORT}`));
+server.listen(PORT, () => { console.log(`Marketing reports listening on ${PORT}`); seedSeo(); });
