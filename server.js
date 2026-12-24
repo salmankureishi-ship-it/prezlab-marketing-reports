@@ -5,6 +5,7 @@
 //   DASHBOARD_PASSWORD  the password for signing in (set this in Render, never in code)
 //   WINDSOR_API_KEY     Windsor.ai API key used to read GA4, Search Console, Google Ads and Meta Ads
 //   REPORT_URL, REPORT_KEY  the website visitor (company identification) data, shared with the visitor dashboard
+//   CRUSTDATA_API_KEY   optional; turns on the "Find decision makers" button on organisation pages
 //   SEO_URL, SEO_KEY    where the monthly keyword ranking and ChatGPT prompt results are stored
 //   SESSION_SECRET      optional; if unset, sessions reset whenever the app restarts
 //   WINDSOR_BASE        optional; only for local testing against a mock
@@ -22,6 +23,8 @@ const WINDSOR_KEY = process.env.WINDSOR_API_KEY || '';
 const REPORT_URL = process.env.REPORT_URL || '';
 const REPORT_KEY = process.env.REPORT_KEY || '';
 const VPERIODS = [7, 30, 90];
+const CRUSTDATA_KEY = process.env.CRUSTDATA_API_KEY || '';
+const CRUSTDATA_BASE = process.env.CRUSTDATA_BASE || 'https://api.crustdata.com';
 const SEO_URL = process.env.SEO_URL || '';
 const SEO_KEY = process.env.SEO_KEY || '';
 const WINDSOR_BASE = process.env.WINDSOR_BASE || 'https://connectors.windsor.ai';
@@ -1247,6 +1250,69 @@ function dashboardPage(report, recent, days, error) {
     </div>${body}</div>`);
 }
 
+// ---------- decision makers (Crustdata), looked up only when someone presses the button ----------
+
+const peopleCache = new Map(); // organisation -> { at, people, company, error }
+let PEOPLE = null;             // set just before an organisation page is built
+const peopleKey = (name, site) => `${site}|${name}`.toLowerCase();
+const SENIOR = ['Owner / Partner', 'CXO', 'Vice President', 'Director'];
+const BUYER_TITLE = /market|commun|brand|strateg|investor|corporate affairs|public relations|chief|ceo|managing director|founder|president|business development|transformation/i;
+
+async function crust(path, body) {
+  let res;
+  try {
+    res = await fetch(`${CRUSTDATA_BASE}${path}`, { method: 'POST', headers: { authorization: `Bearer ${CRUSTDATA_KEY}`, 'content-type': 'application/json', 'x-api-version': '2025-11-01' }, body: JSON.stringify(body), signal: AbortSignal.timeout(45000) });
+  } catch { throw new Error('Crustdata could not be reached'); }
+  let data = null;
+  try { data = await res.json(); } catch { /* handled below */ }
+  if (!res.ok) {
+    const said = data && (typeof data.error === 'string' ? data.error : data.error && data.error.message) || (data && data.message) || '';
+    if (res.status === 401 || res.status === 403) throw new Error('Crustdata rejected the API key');
+    if (/credit/i.test(said) || res.status === 402) throw new Error('The Crustdata account has no credits left');
+    throw new Error(`Crustdata answered with status ${res.status}${said ? `: ${String(said).slice(0, 140)}` : ''}`);
+  }
+  return data;
+}
+
+async function findPeople(company) {
+  const ident = await crust('/company/identify', { names: [company] });
+  const groups = Array.isArray(ident) ? ident : (ident && (ident.results || ident.data)) || [];
+  const match = groups.flatMap((g) => g.matches || []).sort((a, b) => n(b.confidence_score) - n(a.confidence_score))[0];
+  const info = match && match.company_data;
+  if (!info || !info.crustdata_company_id) return { company: null, people: [], error: 'Crustdata has no company matching this name, so there is nobody to look up. The name may be a network label and not a business.' };
+  const matched = { id: info.crustdata_company_id, name: (info.basic_info && info.basic_info.name) || company, confidence: n(match.confidence_score) };
+  const found = await crust('/person/search', {
+    filters: { op: 'and', conditions: [
+      { field: 'experience.employment_details.current.company_id', type: '=', value: matched.id },
+      { field: 'experience.employment_details.current.seniority_level', type: 'in', value: SENIOR },
+    ] },
+    limit: 12, fields: ['basic_profile', 'experience', 'social_handles'],
+  });
+  const people = ((found && found.profiles) || []).map((p) => {
+    const cur = ((((p.experience || {}).employment_details || {}).current) || []);
+    const job = cur.find((j) => n(j.crustdata_company_id || j.company_id) === n(matched.id)) || cur[0] || {};
+    const bp = p.basic_profile || {};
+    const loc = bp.location || {};
+    return { name: bp.name || '', title: job.title || bp.current_title || bp.headline || '', seniority: job.seniority_level || '', location: [loc.city, loc.country].filter(Boolean).join(', ') || loc.raw || '', url: (((p.social_handles || {}).professional_network_identifier) || {}).profile_url || '' };
+  }).filter((p) => p.name).sort((a, b) => BUYER_TITLE.test(b.title) - BUYER_TITLE.test(a.title));
+  return { company: matched, people, total: n(found && found.total_count), error: null };
+}
+
+function peopleCard(d, days) {
+  const title = '<h2 id="people">Decision makers</h2>';
+  if (!CRUSTDATA_KEY) return `<section class="card">${title}<p class="lede">This can list senior people at an organisation, with their job titles and LinkedIn profiles.</p><p class="note">To switch it on, add a Crustdata API key to this service in Render as <code>CRUSTDATA_API_KEY</code>.</p></section>`;
+  const got = PEOPLE;
+  const form = (label) => `<form method="post" action="/visitors/people"><input type="hidden" name="name" value="${esc(d.company)}"><input type="hidden" name="site" value="${esc(d.site)}"><input type="hidden" name="days" value="${days}"><button class="pill on" type="submit">${label}</button></form>`;
+  if (!got) return `<section class="card">${title}<p class="lede">Look up senior people at ${esc(d.company)}: directors and above, with job titles and LinkedIn profiles.</p><p class="note">Each press looks up to 12 people and uses Crustdata credits, about 0.03 per person returned. No email addresses or phone numbers are fetched.</p>${form('Find decision makers')}</section>`;
+  if (got.error) return `<section class="card">${title}<p class="error" role="alert">${esc(String(got.error).replace(/\.+$/, ""))}.</p>${form('Try again')}</section>`;
+  const link = (u) => { const safe = safeUrl(u, ['linkedin.com']); return safe ? `<a href="${esc(safe)}" rel="noopener noreferrer" target="_blank">LinkedIn profile</a>` : '<span class="dim">—</span>'; };
+  const sure = got.company.confidence >= 0.8 ? '' : ' Crustdata was not confident about this match, so check it is the right company.';
+  return `<section class="card">${title}<p class="note">Matched to <b>${esc(got.company.name)}</b> in Crustdata.${sure} Looked up ${esc(fmtFull(got.at))}. People whose titles suggest marketing, communications, strategy or leadership are listed first.</p>${table(
+    [['Name'], ['Title'], ['Level'], ['Location'], ['Profile']],
+    got.people.map((p) => [`<b>${esc(p.name)}</b>`, esc(p.title || '—'), esc(p.seniority || '—'), esc(p.location || '—'), link(p.url)]),
+    'Crustdata lists no directors or more senior people at this company.')}${got.total > got.people.length ? `<p class="note">${num(got.total)} senior people on record; showing the first ${num(got.people.length)}.</p>` : ''}</section>`;
+}
+
 function orgPage(detail, listed, journeys, days, error) {
   const d = detail || {};
   const s = d.summary || {};
@@ -1283,6 +1349,7 @@ function orgPage(detail, listed, journeys, days, error) {
       <div class="card"><p class="label">Key actions</p><div class="big">${num(events.length)}</div><p class="sub">Clicks, downloads and forms</p></div>
       <div class="card"><p class="label">Last seen</p><div class="big small">${esc(fmtWhen(s.last_seen))}</div><p class="sub">First seen ${esc(fmtWhen(s.first_seen))}</p></div>
     </section>
+    ${peopleCard(d, days)}
     <section class="card"><h2>Key actions</h2>
       <p class="note">What this organisation clicked, downloaded or submitted.</p>
       ${events.length ? `<div class="scroll"><table><thead><tr><th>When</th><th>Action</th><th>Detail</th><th>On page</th></tr></thead><tbody>${eventRows}</tbody></table></div>` : '<p class="empty">No key actions yet.</p>'}
@@ -1494,6 +1561,18 @@ const server = http.createServer(async (req, res) => {
       return redirect(res, '/login', { 'set-cookie': `rv_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` });
     }
     if (!validSession(req.headers.cookie)) return redirect(res, '/login');
+    if (url.pathname === '/visitors/people' && req.method === 'POST') {
+      if (!CRUSTDATA_KEY) return redirect(res, '/visitors');
+      const form = new URLSearchParams(await readBody(req));
+      const name = (form.get('name') || '').slice(0, 200); const site = (form.get('site') || '').slice(0, 200);
+      const d = VPERIODS.includes(Number(form.get('days'))) ? Number(form.get('days')) : 30;
+      if (!name || !site) return redirect(res, '/visitors');
+      let got;
+      try { got = await findPeople(name); } catch (e) { console.error(`[people] ${e.message}`); got = { company: null, people: [], error: e.message }; }
+      peopleCache.set(peopleKey(name, site), { ...got, at: Date.now() });
+      if (peopleCache.size > 200) peopleCache.delete(peopleCache.keys().next().value);
+      return redirect(res, `/visitors/org?name=${encodeURIComponent(name)}&site=${encodeURIComponent(site)}&days=${d}#people`);
+    }
     if (req.method !== 'GET') return send(res, 405, page('Not allowed', '<div class="wrap"><p>Not allowed.</p></div>'));
 
     const days = PERIODS.includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 28;
@@ -1530,6 +1609,7 @@ const server = http.createServer(async (req, res) => {
         try {
           const [detail, all, journeys] = await Promise.all([fetchReport(vdays, { org: name, site }), fetchReport(vdays), fetchReport(vdays, { view: 'journeys', org: name, site })]);
           const listed = (all.companies || []).find((c) => c.company === name && c.site === site) || null;
+          PEOPLE = peopleCache.get(peopleKey(name, site)) || null;
           return send(res, 200, orgPage(detail, listed, journeys, vdays, null));
         } catch (e) { console.error(`[visitors] ${e.message}`); return send(res, 502, orgPage(null, null, null, vdays, 'the visitor data could not be reached')); }
       }
