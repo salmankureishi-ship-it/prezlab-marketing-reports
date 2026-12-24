@@ -194,6 +194,36 @@ async function collectKind(kind, limit, cfg) {
   return { done, waiting, failed, refreshed };
 }
 
+// ---------- competitor ads (Google Ads Transparency Center) ----------
+
+async function competitorAds(cfg, month) {
+  const domains = [cfg.domain, ...String(cfg.competitors || "").split(",")].map((d) => String(d || "").trim().toLowerCase()).filter(Boolean);
+  const out = [];
+  let cost = 0;
+  for (const domain of [...new Set(domains)]) {
+    let total = 0, ads = [], note = null;
+    try {
+      const res = await dfs("POST", "/v3/serp/google/ads_search/live/advanced", [{ target: domain, depth: 80 }]);
+      cost += Number(res.cost) || 0;
+      const task = (res.tasks || [])[0] || {};
+      const items = (((task.result || [])[0] || {}).items || []).filter((i) => i.type === "ads_search");
+      if (task.status_code !== 20000 && !items.length) note = String(task.status_message || "No result").slice(0, 200);
+      total = items.length;
+      ads = items.slice(0, 60).map((i) => ({
+        id: i.creative_id || null, advertiser: i.title || null, advertiser_id: i.advertiser_id || null, verified: Boolean(i.verified),
+        format: i.format || null, url: i.url || null, img: (i.preview_image && i.preview_image.url) || null,
+        first: i.first_shown || null, last: i.last_shown || null,
+      }));
+    } catch (e) {
+      if (/login/i.test(e.message)) throw e;
+      note = String(e.message).slice(0, 200);
+    }
+    await db("POST", "seo_competitor_ads?on_conflict=domain,month", [{ domain, month, total, ads, note, fetched_at: new Date().toISOString() }], "resolution=merge-duplicates,return=minimal");
+    out.push({ domain, total, note });
+  }
+  return { domains: out, cost: Math.round(cost * 10000) / 10000 };
+}
+
 // ---------- entry ----------
 
 Deno.serve(async (req) => {
@@ -202,13 +232,17 @@ Deno.serve(async (req) => {
     const cfg = await settings();
     if (!allowed(req, cfg)) return json({ error: "forbidden" }, 403);
     const action = url.searchParams.get("action") || "";
-    if (req.method === "GET" && !action) return json(await db("POST", "rpc/seo_report", {}));
+    if (req.method === "GET" && !action) {
+      const [report, competitor_ads] = await Promise.all([db("POST", "rpc/seo_report", {}), db("POST", "rpc/seo_competitor_ads_report", {})]);
+      return json({ ...report, competitor_ads, competitors: String(cfg.competitors || "").split(",").map((d) => d.trim()).filter(Boolean) });
+    }
     if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
     if (action === "seed") return json(await seed(await req.json()));
     if (action === "start") {
       const month = thisMonth();
-      return json({ month, ranks: await queue("ranks", month), prompts: await queue("prompts", month) });
+      return json({ month, ranks: await queue("ranks", month), prompts: await queue("prompts", month), ads: await competitorAds(cfg, month) });
     }
+    if (action === "ads") return json(await competitorAds(cfg, thisMonth()));
     if (action === "collect") {
       return json({ ranks: await collectKind("ranks", 100, cfg), prompts: await collectKind("prompts", 20, cfg) });
     }

@@ -119,7 +119,7 @@ function send(res, status, body, headers = {}) {
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://newsite.prezlab.com https://*.fbcdn.net; form-action 'self'; base-uri 'none'",
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://newsite.prezlab.com https://*.fbcdn.net https://tpc.googlesyndication.com; form-action 'self'; base-uri 'none'",
     'x-robots-tag': 'noindex, nofollow',
     ...headers,
   });
@@ -250,6 +250,8 @@ const CSS2 = `
 .ad-top { display:flex; gap:14px; align-items:flex-start; margin-bottom:12px; }
 .ad-top img, .ad-noimg { width:96px; height:96px; flex:none; border-radius:14px; object-fit:cover; background:rgba(0,0,0,.25); }
 .ad-noimg { display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--muted); }
+.gad img { width:100%; height:auto; max-height:260px; object-fit:contain; border-radius:12px; background:#fff; margin-bottom:10px; display:block; }
+.ad-noimg.wide { width:100%; height:120px; margin-bottom:10px; }
 .ad h3 { margin:0; font-size:16px; line-height:1.3; overflow-wrap:anywhere; }
 .adtext { margin:0 0 12px; white-space:pre-line; overflow-wrap:anywhere; }
 .adstats { display:grid; grid-template-columns:repeat(auto-fit, minmax(92px, 1fr)); gap:10px; margin:14px 0 0; padding-top:14px; border-top:1px solid var(--line); }
@@ -340,8 +342,18 @@ async function loadGa4(c, r) {
     windsor('googleanalytics4', c.ga4, ['page_path', 'screen_page_views'], r.cur),
     windsor('googleanalytics4', c.ga4, ['landing_page', 'sessions', 'engaged_sessions', 'conversions'], r.cur),
   ]);
+  // Events are an extra: if they fail, the rest of the page still shows
+  const E = ['event_name', 'event_count', 'conversions', 'totalusers'];
+  const extra = (p) => p.catch((e) => { console.error(`[ga4 events] ${e.message}`); return null; });
+  const [evCur, evPrev, keyChannels, evPages] = await Promise.all([
+    extra(windsor('googleanalytics4', c.ga4, E, r.cur)),
+    extra(windsor('googleanalytics4', c.ga4, E, r.prev)),
+    extra(windsor('googleanalytics4', c.ga4, ['event_name', 'session_default_channel_group', 'conversions'], r.cur)),
+    extra(windsor('googleanalytics4', c.ga4, ['event_name', 'page_path', 'event_count'], r.cur)),
+  ]);
+  const events = evCur ? { rows: top(evCur, 'event_count', 200), prev: new Map((evPrev || []).map((e) => [e.event_name, e])), hasPrev: Boolean(evPrev), keyChannels: keyChannels || [], pages: evPages || [] } : null;
   const tot = (rows) => { const t = first(rows); return { sessions: n(t.sessions), users: n(t.totalusers), engaged: n(t.engaged_sessions), views: n(t.screen_page_views), keyEvents: n(t.conversions) }; };
-  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), channels: top(channels, 'sessions', 12), pages: top(pages, 'screen_page_views', 15), landing: top(landing, 'sessions', 15) };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), channels: top(channels, 'sessions', 12), pages: top(pages, 'screen_page_views', 15), landing: top(landing, 'sessions', 15), events };
 }
 
 async function loadGsc(c, r) {
@@ -354,12 +366,22 @@ async function loadGsc(c, r) {
     windsor('searchconsole', c.gsc, ['page', ...M], r.cur),
     windsor('searchconsole', c.gsc, ['country', 'clicks', 'impressions'], r.cur),
   ]);
+  const G = ['gen_ai_impressions', 'gen_ai_clicks'];
+  const extra = (p) => p.catch((e) => { console.error(`[gsc ai] ${e.message}`); return null; });
+  const [gDaily, gPrev, gPages, gCountries] = await Promise.all([
+    extra(windsor('searchconsole', c.gsc, ['date', ...G], r.cur)),
+    extra(windsor('searchconsole', c.gsc, ['date', ...G], r.prev)),
+    extra(windsor('searchconsole', c.gsc, ['page', ...G], r.cur)),
+    extra(windsor('searchconsole', c.gsc, ['country', ...G], r.cur)),
+  ]);
+  const gTot = (rows) => ({ impressions: sum(rows || [], 'gen_ai_impressions'), clicks: sum(rows || [], 'gen_ai_clicks') });
+  const genAi = gDaily ? { cur: gTot(gDaily), prev: gTot(gPrev), hasPrev: Boolean(gPrev), daily: byDate(gDaily), pages: top((gPages || []).filter((p) => n(p.gen_ai_impressions) > 0), 'gen_ai_impressions', 20), countries: top((gCountries || []).filter((p) => n(p.gen_ai_impressions) > 0), 'gen_ai_impressions', 10) } : null;
   const tot = (rows) => {
     const clicks = sum(rows, 'clicks'); const impressions = sum(rows, 'impressions');
     const weighted = rows.reduce((a, x) => a + n(x.position) * n(x.impressions), 0);
     return { clicks, impressions, ctr: impressions ? clicks / impressions : 0, position: impressions ? weighted / impressions : 0, days: rows.length };
   };
-  return { cur: tot(daily), prev: tot(prevDaily), daily: byDate(daily), queries: top(queries, 'clicks', 25), opportunities: top(queries.filter((q) => n(q.position) > 3 && n(q.position) <= 20), 'impressions', 15), pages: top(pages, 'clicks', 15), countries: top(countries, 'clicks', 10) };
+  return { cur: tot(daily), prev: tot(prevDaily), daily: byDate(daily), queries: top(queries, 'clicks', 25), opportunities: top(queries.filter((q) => n(q.position) > 3 && n(q.position) <= 20), 'impressions', 15), pages: top(pages, 'clicks', 15), countries: top(countries, 'clicks', 10), genAi };
 }
 
 async function loadAds(c, r) {
@@ -452,7 +474,7 @@ function table(head, rows, empty = 'Nothing in this period.') {
 }
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
-const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts']];
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads']];
 function shell(path, days, client, title, lede, body, monthly) {
   const r = ranges(days);
   const intro = monthly ? `${esc(client.name)} · ${lede}` : `${esc(client.name)} · ${esc(fmtDay(r.cur[0]))} to ${esc(fmtDay(r.cur[1]))}, compared with the ${days} days before. ${lede}`;
@@ -489,16 +511,76 @@ function overviewPage(days, client, res) {
   return shell('/', days, client, 'Marketing overview', '', body);
 }
 
+// Events GA4 records by itself on every site; they say little about intent
+const AUTO_EVENTS = new Set(['session_start', 'page_view', 'first_visit', 'user_engagement', 'scroll']);
+const eventLabel = (name) => (/[A-Z ]/.test(name) ? name : name.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()));
+function changeCell(cur, prev, hasPrev) {
+  if (!hasPrev) return '<span class="dim">—</span>';
+  if (!n(prev)) return n(cur) ? '<span class="move up">New</span>' : '<span class="dim">—</span>';
+  const d = (n(cur) - n(prev)) / n(prev);
+  if (Math.abs(d) < 0.005) return '<span class="dim">No change</span>';
+  return `<span class="move ${d > 0 ? 'up' : 'down'}">${d > 0 ? '▲' : '▼'} ${dec(Math.abs(d) * 100, 0)}%</span>`;
+}
+function ga4Events(d) {
+  const ev = d.events;
+  if (!ev) return '<div class="card"><h2>Key events and events</h2><p class="error" role="alert">Couldn\'t load the event data. The rest of the page is unaffected.</p></div>';
+  const prevOf = (e, k) => n((ev.prev.get(e.event_name) || {})[k]);
+  const keys = ev.rows.filter((e) => n(e.conversions) > 0).sort((a, b) => n(b.conversions) - n(a.conversions));
+  const keyNames = new Set(keys.map((e) => e.event_name));
+  const sessions = d.cur.sessions;
+  const keyCard = `<div class="card"><h2>Key events</h2><p class="note">The actions marked as key events in GA4. Rate is key events per 100 sessions.</p>${table(
+    [['Key event'], ['Count', 1], ['Users', 1], ['Rate', 1], ['Change', 1]],
+    keys.map((e) => [esc(eventLabel(e.event_name)), num(e.conversions), num(e.totalusers), sessions ? pct(n(e.conversions) / sessions, 2) : '—', changeCell(e.conversions, prevOf(e, 'conversions'), ev.hasPrev)]),
+    'No key events were recorded in this period. Check which events are marked as key events in GA4.')}</div>`;
+  const byChannel = top(ev.keyChannels.filter((x) => keyNames.has(x.event_name) && n(x.conversions) > 0), 'conversions', 20);
+  const channelCard = byChannel.length ? `<div class="card"><h2>Key events by channel</h2><p class="note">Which traffic sources produced them.</p>${table(
+    [['Channel'], ['Key event'], ['Count', 1]],
+    byChannel.map((x) => [esc(x.session_default_channel_group || '(not set)'), esc(eventLabel(x.event_name)), num(x.conversions)]))}</div>` : '';
+  const others = ev.rows.filter((e) => !AUTO_EVENTS.has(e.event_name));
+  // Pages where the intent events happen
+  const intent = (name) => keyNames.has(name) || /lead|form|submit|download|contact|click_to|whatsapp|call|book|quote|signup|sign_up/i.test(name);
+  const where = top(ev.pages.filter((x) => intent(x.event_name) && !/abandon|start|rage/i.test(x.event_name) && n(x.event_count) > 0), 'event_count', 20);
+  const whereCard = where.length ? `<div class="card"><h2>Where leads and downloads happen</h2><p class="note">The pages on which form submissions, leads, downloads and contact clicks were recorded.</p>${table(
+    [['Page'], ['Event'], ['Count', 1]],
+    where.map((x) => [esc(x.page_path || '(not set)'), esc(eventLabel(x.event_name)), num(x.event_count)]))}</div>` : '';
+  const get = (re) => ev.rows.filter((e) => re.test(e.event_name)).reduce((a, e) => a + n(e.event_count), 0);
+  const started = get(/^form_start$/i); const abandoned = get(/^form_abandon$/i); const leads = get(/^generate_lead$/i);
+  const funnel = started ? `<div class="tiles">${tile('Forms started', num(started))}${tile('Forms abandoned', num(abandoned), started ? `<p class="delta"><b>${pct(abandoned / started, 0)}</b> of forms started</p>` : '')}${tile('Leads generated', num(leads), started ? `<p class="delta"><b>${pct(leads / started, 0)}</b> of forms started</p>` : '')}${tile('Key events', num(d.cur.keyEvents), delta(d.cur.keyEvents, d.prev.keyEvents))}</div>` : '';
+  const allCard = `<div class="card"><h2>All tracked events</h2><p class="note">Everything the site sends to GA4, apart from the five events GA4 records by itself on every site.</p>${table(
+    [['Event'], ['Count', 1], ['Users', 1], ['Change', 1]],
+    others.map((e) => [`${esc(eventLabel(e.event_name))}${keyNames.has(e.event_name) ? ' <span class="tag">Key event</span>' : ''}`, num(e.event_count), num(e.totalusers), changeCell(e.event_count, prevOf(e, 'event_count'), ev.hasPrev)]),
+    'No custom events in this period.')}</div>`;
+  return `<section><div class="src"><h2>Key events and events</h2></div>${funnel}</section><div class="two">${keyCard}${channelCard}</div><div class="two">${whereCard}${allCard}</div>`;
+}
+
 function ga4Page(days, client, r) {
   if (!r.ok) return shell('/ga4', days, client, 'Website (GA4)', '', failed('GA4', r));
   const d = r.data;
   const body = `${ga4Tiles(d)}
     <div class="card"><h2>Sessions per day</h2>${chart(d.daily, 'sessions', 'Sessions')}</div>
+    ${ga4Events(d)}
     <div class="card"><h2>Channels</h2><p class="note">Where sessions came from. Key events are the actions marked as important in GA4.</p>${table([['Channel'], ['Sessions', 1], ['Engagement rate', 1], ['Key events', 1]], d.channels.map((c) => [esc(c.session_default_channel_group || '(not set)'), num(c.sessions), pct(ratio(c.engaged_sessions, c.sessions)), num(c.conversions)]))}</div>
     <div class="two"><div class="card"><h2>Most viewed pages</h2>${table([['Page'], ['Views', 1]], d.pages.map((p) => [esc(p.page_path), num(p.screen_page_views)]))}</div>
     <div class="card"><h2>Landing pages</h2><p class="note">The first page of each session.</p>${table([['Page'], ['Sessions', 1], ['Engagement', 1], ['Key events', 1]], d.landing.map((p) => [esc(p.landing_page || '(not set)'), num(p.sessions), pct(ratio(p.engaged_sessions, p.sessions)), num(p.conversions)]))}</div></div>`;
   return shell('/ga4', days, client, 'Website (GA4)', '', body);
 }
+
+function gscGenAi(d) {
+  const g = d.genAi;
+  const title = '<div class="src"><h2>Generative AI: AI Overviews and AI Mode</h2></div>';
+  if (!g) return `<section>${title}<div class="card"><p class="error" role="alert">Couldn't load the generative AI data. The rest of the page is unaffected.</p></div></section>`;
+  if (!g.cur.impressions && !g.cur.clicks) return `<section>${title}<div class="card"><p class="empty">Google reported no appearances in its AI features for this period.</p></div></section>`;
+  const ctr = (t) => ratio(t.clicks, t.impressions);
+  const cmp = (a, b, o) => (g.hasPrev ? delta(a, b, o) : '');
+  const page = (u) => esc(decodeSafe(String(u || '').replace(/^https?:\/\/[^/]+/, '') || '/'));
+  return `<section>${title}
+    <p class="note">How often Google showed your pages inside AI Overviews and AI Mode, from Search Console's generative AI report. These appearances are also counted in the totals above. Google gives this by page, country and date only, not by search term.</p>
+    <div class="tiles">${tile('AI impressions', num(g.cur.impressions), cmp(g.cur.impressions, g.prev.impressions))}${tile('AI clicks', num(g.cur.clicks), cmp(g.cur.clicks, g.prev.clicks))}${tile('AI click-through rate', pct(ctr(g.cur), 2), cmp(ctr(g.cur) * 100, ctr(g.prev) * 100, { points: true }))}${tile('Share of all impressions', d.cur.impressions ? pct(g.cur.impressions / d.cur.impressions, 0) : '—')}</div>
+    <div class="card"><h2>AI impressions per day</h2>${chart(g.daily, 'gen_ai_impressions', 'AI impressions')}</div>
+    <div class="two"><div class="card"><h2>Pages shown in AI answers</h2>${table([['Page'], ['AI impressions', 1], ['AI clicks', 1], ['CTR', 1]], g.pages.map((p) => [page(p.page), num(p.gen_ai_impressions), num(p.gen_ai_clicks), pct(ratio(p.gen_ai_clicks, p.gen_ai_impressions), 2)]))}</div>
+    <div class="card"><h2>Countries</h2>${table([['Country'], ['AI impressions', 1], ['AI clicks', 1]], g.countries.map((c) => [esc(String(c.country || '').toUpperCase()), num(c.gen_ai_impressions), num(c.gen_ai_clicks)]))}</div></div></section>`;
+}
+const decodeSafe = (v) => { try { return decodeURI(v); } catch { return v; } };
 
 function gscPage(days, client, r) {
   const lede = 'Search Console data arrives two to three days late, so the latest days can be missing.';
@@ -507,6 +589,7 @@ function gscPage(days, client, r) {
   const qRow = (q) => [esc(q.query), num(q.clicks), num(q.impressions), pct(q.ctr, 2), dec(q.position)];
   const body = `${gscTiles(d)}
     <div class="card"><h2>Clicks per day</h2>${chart(d.daily, 'clicks', 'Clicks')}</div>
+    ${gscGenAi(d)}
     <div class="card"><h2>Top searches</h2>${table([['Search'], ['Clicks', 1], ['Impressions', 1], ['CTR', 1], ['Position', 1]], d.queries.map(qRow))}</div>
     <div class="card"><h2>Closest to page one wins</h2><p class="note">Searches where the site already ranks between positions 4 and 20, ordered by how often they are shown. Small ranking gains here bring the most extra clicks.</p>${table([['Search'], ['Clicks', 1], ['Impressions', 1], ['CTR', 1], ['Position', 1]], d.opportunities.map(qRow))}</div>
     <div class="two"><div class="card"><h2>Top pages</h2>${table([['Page'], ['Clicks', 1], ['Impressions', 1], ['Position', 1]], d.pages.map((p) => [esc(String(p.page || '').replace(/^https?:\/\/[^/]+/, '') || '/'), num(p.clicks), num(p.impressions), dec(p.position)]))}</div>
@@ -779,6 +862,41 @@ function promptsPage(days, client, res, market) {
   return shell('/chatgpt', days, client, title, lede, body, true);
 }
 
+function competitorAdsPage(days, client, res) {
+  const title = 'Competitor ads';
+  const lede = 'Ads each competitor has run on Google (Search, YouTube, Display and Maps), from Google\'s Ads Transparency Center. Checked once a month.';
+  if (!res.ok) return shell('/competitor-ads', days, client, title, lede, failed(title, res), true);
+  const site = String(res.data.domain || '').toLowerCase();
+  const rows = [...(res.data.competitor_ads || [])].sort((a, b) => (a.domain === site) - (b.domain === site) || b.total - a.total);
+  if (!rows.length) return shell('/competitor-ads', days, client, title, lede, '<div class="card"><p class="empty">The first check has not run yet.</p></div>', true);
+  const day = (v) => { const d = new Date(String(v || '').replace(' ', 'T').replace(' +00:00', 'Z')); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
+  const stamp = (v) => { const d = new Date(String(v || '').replace(' ', 'T').replace(' +00:00', 'Z')); return Number.isNaN(d.getTime()) ? 0 : d.getTime(); };
+  const FORMAT = { text: 'Text', image: 'Image', video: 'Video' };
+  const summary = table([['Advertiser'], ['Ads found', 1], ['Text', 1], ['Image', 1], ['Video', 1], ['Seen in the last 30 days', 1], ['Newest ad first shown', 1]],
+    rows.map((c) => {
+      const count = (f) => c.ads.filter((a) => a.format === f).length;
+      const recent = c.ads.filter((a) => Date.now() - stamp(a.last) < 30 * DAY).length;
+      const newest = Math.max(0, ...c.ads.map((a) => stamp(a.first)));
+      return [c.domain === site ? `<b>${esc(c.domain)}</b> <span class="tag">You</span>` : esc(c.domain), num(c.total), num(count('text')), num(count('image')), num(count('video')), num(recent), newest ? esc(day(new Date(newest).toISOString())) : '<span class="dim">—</span>'];
+    }));
+  const blocks = rows.map((c) => {
+    const ads = [...c.ads].sort((a, b) => stamp(b.last) - stamp(a.last)).slice(0, 12);
+    const name = (c.ads[0] && c.ads[0].advertiser) || '';
+    const head = `<div class="src"><h2>${esc(c.domain)}${c.domain === site ? ' <span class="tag">You</span>' : ''}</h2>${name ? `<span class="sub">Advertiser: ${esc(name)}</span>` : ''}</div>`;
+    if (!c.ads.length) return `<section>${head}<div class="card"><p class="empty">${c.note ? `The check could not be completed: ${esc(c.note)}.` : 'No Google ads found for this site. It may not advertise on Google, or it may advertise under a different company name.'}</p></div></section>`;
+    const cards = ads.map((a) => {
+      const img = safeUrl(a.img, ['tpc.googlesyndication.com']);
+      const link = safeUrl(a.url, ['adstransparency.google.com']);
+      return `<article class="ad gad">${img ? `<img src="${esc(img)}" alt="Preview of a ${esc(FORMAT[a.format] || '')} ad by ${esc(a.advertiser || c.domain)}" loading="lazy">` : '<div class="ad-noimg wide">No preview</div>'}
+        <p class="sub"><span class="score cold">${esc(FORMAT[a.format] || 'Ad')}</span> First shown ${esc(day(a.first))} · last shown ${esc(day(a.last))}</p>
+        ${link ? `<p class="sub"><a href="${esc(link)}" rel="noopener noreferrer" target="_blank">Open in Ads Transparency Center</a></p>` : ''}</article>`;
+    }).join('');
+    return `<section>${head}<p class="note">${num(c.total)} ads found${c.prev_total != null ? `, ${num(c.prev_total)} at the previous check` : ''}. Showing the ${num(ads.length)} most recently shown.</p><div class="ads">${cards}</div></section>`;
+  }).join('');
+  const body = `<div class="card"><h2>Summary</h2><p class="note">Counts cover up to 80 of each advertiser's ads. Google's Ads Transparency Center does not publish spend, clicks or keywords, and it does not cover Meta ads.</p>${summary}</div>${blocks}`;
+  return shell('/competitor-ads', days, client, title, lede, body, true);
+}
+
 // ---------- server ----------
 
 const ROUTES = { '/ga4': ['ga4', ga4Page], '/search-console': ['gsc', gscPage], '/google-ads': ['ads', adsPage], '/meta-ads': ['meta', metaPage] };
@@ -814,6 +932,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/') {
       const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
       return send(res, 200, overviewPage(days, client, { ga4, gsc, ads, meta }));
+    }
+    if (url.pathname === '/competitor-ads') {
+      if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
+      return send(res, 200, competitorAdsPage(days, client, await seoReport()));
     }
     if (url.pathname === '/rankings' || url.pathname === '/chatgpt') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
