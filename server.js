@@ -28,10 +28,28 @@ const CLIENTS = {
     gsc: 'https://prezlab.com/',
     google_ads: '786-938-9143',
     facebook: '900964514051792',
-    // Facebook Page ID from Windsor's Facebook Leads source. Empty until the page is connected there.
-    facebook_leads: process.env.PREZLAB_LEADS_PAGE_ID || '',
-    // Lead form answers to show, in order: [Windsor field ID, column heading]
-    leadFields: [['full_name', 'Name'], ['first_name', 'First name'], ['last_name', 'Last name'], ['email', 'Email'], ['phone_number', 'Phone'], ['city', 'City']],
+    // Facebook Page ID from Windsor's Facebook Leads source
+    facebook_leads: '1044165992372428',
+    // Lead form answers to show, in order: [[Windsor field IDs, first filled one wins], column heading]
+    leadFields: [
+      [['full_name'], 'Name'], [['first_name'], 'First name'], [['last_name'], 'Last name'],
+      [['work_email', 'email', 'what_is_your_email', 'what_is_your_email_address'], 'Email'],
+      [['phone_number', 'phone', 'what_is_your_phone_number'], 'Phone'],
+      [['company_name'], 'Company'], [['job_title', 'ما_دورك_في_الجهة؟'], 'Job title or role'],
+      [['country'], 'Country'], [['city'], 'City'],
+      [['what_work_do_you_need', 'ما_العمل_الذي_تحتاجه؟', 'ما_نوع_الخدمة_التي_تحتاجها؟'], 'Work needed'],
+      [['who_is_this_work_for', 'لحساب_من_يُنفَّذ_هذا_العمل؟'], 'Who it is for'],
+      [['ما_نطاق_العمل؟'], 'Scope'], [['ما_نوع_الدعم_الذي_تبحث_عنه؟'], 'Support wanted'],
+      [['ما_الهدف_من_هذا_المشروع؟'], 'Project goal'], [['ما_نوع_التقرير_الذي_تعمل_عليه؟'], 'Report type'],
+      [['ما_حجم_الجهة_أو_الشركة؟'], 'Organisation size'], [['ما_طبيعة_اهتمامكم_بويزردلي؟'], 'Interest in Wizardly'],
+      [['هل_ترغب_في_عرض_توضيحي_مخصص؟'], 'Wants a demo'],
+      [['are_you_currently_looking_for_presentation_design_services'], 'Looking for design services'],
+      [['are_you_looking_for_a_complete_presentation_design_from_scratch_or_do_you_need_enhancements_to_an_existing_one'], 'New or enhancement'],
+      [['do_you_have_a_specific_deadline_for_the_presentation_project'], 'Deadline'],
+      [['what_is_the_purpose_of_your_presentation_and_who_is_your_target_audience'], 'Purpose and audience'],
+    ],
+    // Used if Windsor rejects the full list above
+    leadFieldsBasic: ['full_name', 'first_name', 'last_name', 'email', 'phone_number', 'city'],
   },
 };
 
@@ -335,9 +353,15 @@ async function loadAds(c, r) {
 
 async function loadLeads(c, r) {
   if (!c.facebook_leads) return { connected: false, rows: [] };
-  const fields = ['id', 'created_time', 'campaign', 'ad_name', 'form_name', ...c.leadFields.map((f) => f[0])];
+  const base = ['id', 'created_time', 'campaign', 'ad_name', 'form_name'];
   try {
-    const rows = await windsor('facebook_leads', c.facebook_leads, fields, r.cur);
+    let rows;
+    try {
+      rows = await windsor('facebook_leads', c.facebook_leads, [...base, ...c.leadFields.flatMap((f) => f[0])], r.cur);
+    } catch (e) {
+      console.error(`[leads] full field list failed (${e.message}); using the basic list`);
+      rows = await windsor('facebook_leads', c.facebook_leads, [...base, ...c.leadFieldsBasic], r.cur);
+    }
     const sorted = [...rows].sort((a, b) => String(b.created_time).localeCompare(String(a.created_time)));
     return { connected: true, total: sorted.length, rows: sorted.slice(0, 300) };
   } catch (e) { console.error(`[leads] ${e.message}`); return { connected: true, error: e.message, rows: [] }; }
@@ -489,9 +513,10 @@ function leadsCard(client, leads) {
   if (!leads.connected) return `<div class="card">${title}<p class="lede">The lead count above comes from Meta Ads. The names and contact details come from a separate source, Facebook Leads, and ${esc(client.name)}'s Facebook Page isn't connected there yet.</p><p class="note">Once the page is added in Windsor.ai, every lead in the period is listed here.</p></div>`;
   if (leads.error) return `<div class="card">${title}<p class="error" role="alert">Couldn't load the lead details: ${esc(leads.error)}.</p></div>`;
   // Only show answer columns that at least one lead filled in
-  const cols = client.leadFields.filter(([id]) => leads.rows.some((l) => String(l[id] ?? '').trim()));
+  const pick = (l, ids) => { for (const id of ids) { if (String(l[id] ?? '').trim()) return [id, l[id]]; } return [ids[0], '']; };
+  const cols = client.leadFields.filter(([ids]) => leads.rows.some((l) => pick(l, ids)[1]));
   const head = [['Received'], ...cols.map(([, label]) => [label]), ['Campaign'], ['Ad'], ['Form']];
-  const rows = leads.rows.map((l) => [fmtStamp(l.created_time), ...cols.map(([id]) => leadCell(id, l[id])), esc(l.campaign || ''), esc(l.ad_name || ''), esc(l.form_name || '')]);
+  const rows = leads.rows.map((l) => [fmtStamp(l.created_time), ...cols.map(([ids]) => leadCell(...pick(l, ids))), esc(l.campaign || ''), esc(l.ad_name || ''), esc(l.form_name || '')]);
   const more = leads.total > leads.rows.length ? ` Showing the latest ${num(leads.rows.length)}.` : '';
   return `<div class="card">${title}<p class="note">${num(leads.total)} ${leads.total === 1 ? 'lead' : 'leads'} from lead forms in this period, newest first. Times are Dubai time.${more} This can differ slightly from the count above, which also includes leads tracked on the website.</p>${table(head, rows, 'No lead form submissions in this period.')}</div>`;
 }
