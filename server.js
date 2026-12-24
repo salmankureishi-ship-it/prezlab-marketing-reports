@@ -112,17 +112,17 @@ function readBody(req, limit = 4096) {
   });
 }
 
-function send(res, status, body, headers = {}) {
-  res.writeHead(status, {
+const HEADERS = {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://newsite.prezlab.com https://*.fbcdn.net https://tpc.googlesyndication.com; form-action 'self'; base-uri 'none'",
+    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: https://newsite.prezlab.com https://*.fbcdn.net https://tpc.googlesyndication.com; form-action 'self'; base-uri 'none'",
     'x-robots-tag': 'noindex, nofollow',
-    ...headers,
-  });
+    };
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { ...HEADERS, ...headers });
   res.end(body);
 }
 const redirect = (res, to, headers = {}) => send(res, 303, '', { location: to, ...headers });
@@ -202,7 +202,7 @@ code { color:var(--accent); }
 `;
 
 function page(title, body) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(title)}</title><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="${FONT}"><style>${CSS}${CSS2}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(title)}</title><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="${FONT}"><style>${CSS}${CSS2}</style><script src="/app.js" defer></script></head><body>${body}</body></html>`;
 }
 const logo = `<img src="${LOGO}" alt="Prezlab" height="28">`;
 
@@ -242,6 +242,36 @@ const CSS2 = `
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
 .move { font-weight:600; white-space:nowrap; }
+/* Motion: small, quick, and off for anyone who asks for less of it */
+@view-transition { navigation: auto; }
+.nav.main .pill.on { view-transition-name: nav-pill; }
+.periods .pill.on { view-transition-name: period-pill; }
+.markets .pill.on { view-transition-name: market-pill; }
+::view-transition-group(nav-pill), ::view-transition-group(period-pill), ::view-transition-group(market-pill) { animation-duration:.32s; animation-timing-function:cubic-bezier(.3,1.3,.5,1); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration:.18s; }
+.pill { transition:background .15s ease, transform .18s cubic-bezier(.3,1.4,.5,1), box-shadow .18s ease; will-change:transform; }
+.pill:hover { transform:translateY(-1px); }
+.pill:active { transform:scale(.94, .9); }
+.card, .ad { transition:transform .25s cubic-bezier(.2,.8,.2,1), box-shadow .25s ease, border-color .25s ease; }
+.tiles .card:hover, .ad:hover { transform:translateY(-3px); border-color:rgba(255,255,255,.3); box-shadow:inset 0 1px 0 rgba(255,255,255,.28), 0 18px 40px rgba(0,0,0,.3); }
+tbody tr { transition:background .12s ease; }
+tbody tr:hover { background:rgba(255,255,255,.05); }
+.wrap:not(#sk) > * { animation:rise .4s cubic-bezier(.2,.8,.2,1) both; }
+.wrap:not(#sk) > *:nth-child(3) { animation-delay:.04s; } .wrap:not(#sk) > *:nth-child(4) { animation-delay:.08s; } .wrap:not(#sk) > *:nth-child(5) { animation-delay:.12s; } .wrap:not(#sk) > *:nth-child(n+6) { animation-delay:.16s; }
+@keyframes rise { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+.sk { border-radius:8px; background:linear-gradient(100deg, rgba(255,255,255,.07) 30%, rgba(255,255,255,.17) 50%, rgba(255,255,255,.07) 70%); background-size:220% 100%; animation:shimmer 1.3s linear infinite; }
+@keyframes shimmer { from { background-position:120% 0; } to { background-position:-100% 0; } }
+.wait { position:fixed; left:50%; bottom:20px; transform:translateX(-50%); margin:0; padding:8px 16px; border-radius:999px; font-size:13px; color:var(--fg); background:rgba(0,37,40,.8); border:1px solid rgba(255,255,255,.16); -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); }
+details.more > ol { transform-origin:top left; animation:grow .22s cubic-bezier(.2,.9,.3,1.2); }
+@keyframes grow { from { opacity:0; transform:scale(.96, .8); } to { opacity:1; transform:none; } }
+.more summary { transition:color .15s ease; }
+.finder { display:flex; align-items:center; gap:10px; margin:0 0 12px; }
+.finder input { width:42px; padding:9px 12px 9px 38px; border-radius:999px; border:1px solid rgba(255,255,255,.16); color:var(--fg); font:inherit; font-size:14px; cursor:pointer; transition:width .32s cubic-bezier(.3,1.2,.4,1), background-color .2s ease; background:rgba(255,255,255,.07) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23B6EDF3' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Cpath d='m11 11 4 4'/%3E%3C/svg%3E") no-repeat 13px 50%; }
+.finder input::placeholder { color:transparent; transition:color .2s ease; }
+.finder input:focus, .finder input:not(:placeholder-shown) { width:min(320px, 100%); cursor:text; outline:2px solid var(--accent); outline-offset:1px; background-color:rgba(255,255,255,.12); }
+.finder input:focus::placeholder { color:var(--muted); }
+.finder output { font-size:13px; color:var(--muted); }
+@media (prefers-reduced-motion: reduce) { *, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation:none !important; transition:none !important; } .pill:hover, .pill:active, .tiles .card:hover, .ad:hover { transform:none; } }
 .more { margin-top:14px; border-top:1px solid var(--line); padding-top:12px; font-size:14px; }
 .more summary { cursor:pointer; font-weight:600; color:var(--accent); }
 .more ol { margin:10px 0 0; padding-left:22px; display:flex; flex-direction:column; gap:6px; }
@@ -475,14 +505,36 @@ function table(head, rows, empty = 'Nothing in this period.') {
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
 const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads']];
+const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+const brandHtml = `<div class="brand">${logo}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div>`;
+// Shown at once while the numbers load, then swapped for the real page
+function skeleton(path, days) {
+  const bar = (w, h = 14) => `<div class="sk" style="width:${w};height:${h}px"></div>`;
+  const tiles = Array.from({ length: 5 }, () => `<div class="card">${bar('55%', 12)}<div style="height:10px"></div>${bar('70%', 28)}<div style="height:10px"></div>${bar('85%', 12)}</div>`).join('');
+  const rows = Array.from({ length: 6 }, (_, i) => bar(`${92 - i * 7}%`)).join('<div style="height:14px"></div>');
+  return `<div class="wrap" id="sk" aria-hidden="true">${brandHtml}<div>${bar('280px', 28)}<div style="height:10px"></div>${bar('min(520px, 80%)')}</div>${navHtml(path, days)}
+    <div class="tiles">${tiles}</div><div class="card">${bar('180px', 16)}<div style="height:18px"></div><div class="sk" style="width:100%;height:180px"></div></div><div class="card">${bar('160px', 16)}<div style="height:18px"></div>${rows}</div></div>`;
+}
+// Send the frame straight away and the content when the data arrives
+async function streamPage(res, path, days, title, build) {
+  const frame = page(title, '\u0000');
+  const [head, tail] = frame.split('\u0000');
+  res.writeHead(200, { ...HEADERS, 'x-accel-buffering': 'no' });
+  res.write(`${head}${skeleton(path, days)}<p class="wait" id="skmsg" role="status">Loading the latest numbers…</p>`);
+  let html;
+  try { html = await build(); } catch (e) { console.error(e && e.message); html = page('Something went wrong', '<div class="wrap"><div class="card"><h1>Something went wrong</h1><p class="lede">Please try again in a minute.</p></div></div>'); }
+  const inner = html.slice(html.indexOf('<body>') + 6, html.lastIndexOf('</body>'));
+  res.end(`<style>#sk,#skmsg{display:none}</style>${inner}${tail}`);
+}
+
 function shell(path, days, client, title, lede, body, monthly) {
   const r = ranges(days);
   const intro = monthly ? `${esc(client.name)} · ${lede}` : `${esc(client.name)} · ${esc(fmtDay(r.cur[0]))} to ${esc(fmtDay(r.cur[1]))}, compared with the ${days} days before. ${lede}`;
-  const tools = monthly ? '' : `<div class="tools">${PERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="${path}?days=${p}"${p === days ? ' aria-current="true"' : ''}>${p} days</a>`).join('')}</div>`;
+  const tools = monthly ? '' : `<div class="tools periods">${PERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="${path}?days=${p}"${p === days ? ' aria-current="true"' : ''}>${p} days</a>`).join('')}</div>`;
   return page(`${title} · ${client.name}`, `<div class="wrap">
-    <div class="brand">${logo}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div>
+    ${brandHtml}
     <div class="top"><div><h1>${esc(title)}</h1><p class="lede">${intro}</p></div>${tools}</div>
-    <nav class="nav" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+    ${navHtml(path, days)}
     ${body}</div>`);
 }
 
@@ -704,7 +756,7 @@ async function seedSeo() {
 const fmtMonth = (s) => (s ? new Date(`${String(s).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : '');
 function marketPills(pathname, market, days) {
   const all = [['all', 'All markets'], ...Object.entries(MARKET_NAMES)];
-  return `<div class="nav" role="group" aria-label="Market">${all.map(([id, label]) => `<a class="pill${id === market ? ' on' : ''}" href="${pathname}?market=${id}&days=${days}"${id === market ? ' aria-current="true"' : ''}>${esc(label)}</a>`).join('')}</div>`;
+  return `<div class="nav markets" role="group" aria-label="Market">${all.map(([id, label]) => `<a class="pill${id === market ? ' on' : ''}" href="${pathname}?market=${id}&days=${days}"${id === market ? ' aria-current="true"' : ''}>${esc(label)}</a>`).join('')}</div>`;
 }
 function rankChange(k) {
   if (!k.has_prev) return '<span class="dim">—</span>';
@@ -897,6 +949,41 @@ function competitorAdsPage(days, client, res) {
   return shell('/competitor-ads', days, client, title, lede, body, true);
 }
 
+// Small enhancements; every page works without this script
+const APP_JS = `(() => {
+  'use strict';
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Expanding search above any long table
+  document.querySelectorAll('.scroll > table').forEach((table, i) => {
+    const rows = Array.from(table.tBodies[0] ? table.tBodies[0].rows : []);
+    if (rows.length < 13) return;
+    const box = document.createElement('div'); box.className = 'finder';
+    const input = document.createElement('input'); input.type = 'search'; input.id = 'find' + i;
+    input.placeholder = 'Filter these ' + rows.length + ' rows'; input.setAttribute('aria-label', 'Filter the rows of this table'); input.autocomplete = 'off';
+    const out = document.createElement('output'); out.setAttribute('for', input.id); out.setAttribute('aria-live', 'polite');
+    box.append(input, out); table.parentNode.before(box);
+    const text = rows.map((r) => r.textContent.toLowerCase());
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase(); let shown = 0;
+      rows.forEach((r, n) => { const ok = !q || text[n].includes(q); r.hidden = !ok; if (ok) shown++; });
+      out.textContent = q ? shown + ' of ' + rows.length + ' rows' : '';
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; input.dispatchEvent(new Event('input')); input.blur(); } });
+  });
+  // Buttons lean a little toward the pointer
+  if (!calm && matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    document.querySelectorAll('.pill').forEach((el) => {
+      el.addEventListener('pointermove', (e) => {
+        const b = el.getBoundingClientRect();
+        const x = (e.clientX - b.left - b.width / 2) / b.width, y = (e.clientY - b.top - b.height / 2) / b.height;
+        el.style.transform = 'translate(' + (x * 6).toFixed(1) + 'px,' + (y * 4 - 1).toFixed(1) + 'px)';
+      });
+      const reset = () => { el.style.transform = ''; };
+      el.addEventListener('pointerleave', reset); el.addEventListener('pointerdown', reset);
+    });
+  }
+})();`;
+
 // ---------- server ----------
 
 const ROUTES = { '/ga4': ['ga4', ga4Page], '/search-console': ['gsc', gscPage], '/google-ads': ['ads', adsPage], '/meta-ads': ['meta', metaPage] };
@@ -907,6 +994,7 @@ const server = http.createServer(async (req, res) => {
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
     if (url.pathname === '/healthz') return send(res, 200, 'ok', { 'content-type': 'text/plain' });
+    if (url.pathname === '/app.js') return send(res, 200, APP_JS, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=300' });
     const missing = [!PASSWORD && 'DASHBOARD_PASSWORD', !WINDSOR_KEY && 'WINDSOR_API_KEY'].filter(Boolean);
     if (missing.length) return send(res, 503, setupPage(missing));
 
@@ -930,21 +1018,23 @@ const server = http.createServer(async (req, res) => {
     const client = CLIENTS.prezlab;
     const r = ranges(days);
     if (url.pathname === '/') {
-      const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
-      return send(res, 200, overviewPage(days, client, { ga4, gsc, ads, meta }));
+      return streamPage(res, '/', days, `Marketing overview · ${client.name}`, async () => {
+        const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
+        return overviewPage(days, client, { ga4, gsc, ads, meta });
+      });
     }
     if (url.pathname === '/competitor-ads') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
-      return send(res, 200, competitorAdsPage(days, client, await seoReport()));
+      return streamPage(res, '/competitor-ads', days, `Competitor ads · ${client.name}`, async () => competitorAdsPage(days, client, await seoReport()));
     }
     if (url.pathname === '/rankings' || url.pathname === '/chatgpt') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
       const market = MARKET_NAMES[url.searchParams.get('market')] ? url.searchParams.get('market') : 'all';
       const render = url.pathname === '/rankings' ? rankingsPage : promptsPage;
-      return send(res, 200, render(days, client, await seoReport(), market));
+      return streamPage(res, url.pathname, days, `${url.pathname === '/rankings' ? 'Keyword rankings' : 'ChatGPT prompts'} · ${client.name}`, async () => render(days, client, await seoReport(), market));
     }
     const route = ROUTES[url.pathname];
-    if (route) return send(res, 200, route[1](days, client, await safe(route[0], client, r)));
+    if (route) return streamPage(res, url.pathname, days, `${NAV.find((x) => x[0] === url.pathname)[1]} · ${client.name}`, async () => route[1](days, client, await safe(route[0], client, r)));
     return send(res, 404, page('Not found', '<div class="wrap"><div class="card"><h1>Not found</h1><p class="lede"><a href="/">Back to the overview</a></p></div></div>'));
   } catch (e) {
     console.error(e && e.message);
