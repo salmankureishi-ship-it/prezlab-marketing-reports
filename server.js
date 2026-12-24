@@ -119,7 +119,7 @@ function send(res, status, body, headers = {}) {
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://newsite.prezlab.com; form-action 'self'; base-uri 'none'",
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://newsite.prezlab.com https://*.fbcdn.net; form-action 'self'; base-uri 'none'",
     'x-robots-tag': 'noindex, nofollow',
     ...headers,
   });
@@ -242,6 +242,16 @@ const CSS2 = `
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
 .move { font-weight:600; white-space:nowrap; }
+.ads { display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; }
+.ad { background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.16); border-radius:22px; padding:18px; -webkit-backdrop-filter:blur(22px) saturate(160%); backdrop-filter:blur(22px) saturate(160%); box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 10px 30px rgba(0,0,0,.22); min-width:0; }
+.ad-top { display:flex; gap:14px; align-items:flex-start; margin-bottom:12px; }
+.ad-top img, .ad-noimg { width:96px; height:96px; flex:none; border-radius:14px; object-fit:cover; background:rgba(0,0,0,.25); }
+.ad-noimg { display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--muted); }
+.ad h3 { margin:0; font-size:16px; line-height:1.3; overflow-wrap:anywhere; }
+.adtext { margin:0 0 12px; white-space:pre-line; overflow-wrap:anywhere; }
+.adstats { display:grid; grid-template-columns:repeat(auto-fit, minmax(92px, 1fr)); gap:10px; margin:14px 0 0; padding-top:14px; border-top:1px solid var(--line); }
+.adstats dt { font-size:12px; color:var(--muted); }
+.adstats dd { margin:2px 0 0; font-weight:600; color:var(--accent); font-variant-numeric:tabular-nums; }
 .score { border-radius:999px; }
 td.page:first-child { min-width:240px; }
 .move.up { color:#8EF0B4; }
@@ -379,15 +389,18 @@ async function loadLeads(c, r) {
 
 async function loadMeta(c, r) {
   const T = ['spend', 'impressions', 'reach', 'link_clicks', 'actions_lead'];
-  const [cur, prev, daily, campaigns, leads] = await Promise.all([
+  const AD = ['ad_id', 'ad_name', 'adset_name', 'campaign', 'effective_status', 'body', 'title', 'thumbnail_url', 'object_type', 'call_to_action_type', 'ad_preview_shareable_link', 'spend', 'impressions', 'reach', 'link_clicks', 'actions_lead'];
+  const adsLoad = windsor('facebook', c.facebook, AD, r.cur).then((rows) => ({ rows: top(rows, 'spend', 60) })).catch((e) => { console.error(`[meta ads] ${e.message}`); return { error: e.message, rows: [] }; });
+  const [cur, prev, daily, campaigns, leads, ads] = await Promise.all([
     windsor('facebook', c.facebook, T, r.cur),
     windsor('facebook', c.facebook, T, r.prev),
     windsor('facebook', c.facebook, ['date', 'spend'], r.cur),
     windsor('facebook', c.facebook, ['campaign', ...T, 'account_currency'], r.cur),
     loadLeads(c, r),
+    adsLoad,
   ]);
   const tot = (rows) => { const t = first(rows); return { spend: n(t.spend), impressions: n(t.impressions), reach: n(t.reach), linkClicks: n(t.link_clicks), leads: n(t.actions_lead) }; };
-  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency || '', leads };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency || '', leads, ads };
 }
 
 const LOADERS = { ga4: loadGa4, gsc: loadGsc, ads: loadAds, meta: loadMeta };
@@ -507,6 +520,37 @@ function adsPage(days, client, r) {
   return shell('/google-ads', days, client, 'Google Ads', '', body);
 }
 
+// Windsor can return text with HTML entities already applied
+const plain = (v) => String(v ?? '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'");
+const AD_STATUS = { ACTIVE: 'Active', PAUSED: 'Paused', CAMPAIGN_PAUSED: 'Campaign paused', ADSET_PAUSED: 'Ad set paused', ARCHIVED: 'Archived', DELETED: 'Deleted', WITH_ISSUES: 'With issues', DISAPPROVED: 'Disapproved', PENDING_REVIEW: 'In review', IN_PROCESS: 'Processing' };
+const AD_TYPE = { VIDEO: 'Video', SHARE: 'Link or image', PHOTO: 'Image', STATUS: 'Post' };
+function safeUrl(v, hosts) {
+  try { const u = new URL(plain(v)); return u.protocol === 'https:' && hosts.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`)) ? u.href : ''; } catch { return ''; }
+}
+function adsCard(d) {
+  const ads = d.ads || { rows: [] };
+  if (ads.error) return `<div class="card"><h2>Ads and creative</h2><p class="error" role="alert">Couldn't load the ads: ${esc(ads.error)}.</p></div>`;
+  if (!ads.rows.length) return '<div class="card"><h2>Ads and creative</h2><p class="empty">No ads delivered in this period.</p></div>';
+  const stat = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  const cards = ads.rows.map((a) => {
+    const img = safeUrl(a.thumbnail_url, ['fbcdn.net']);
+    const link = safeUrl(a.ad_preview_shareable_link, ['fb.me', 'facebook.com']);
+    const status = AD_STATUS[a.effective_status] || plain(a.effective_status || '');
+    const text = plain(a.body).trim();
+    const headline = plain(a.title).trim();
+    return `<article class="ad">
+      <div class="ad-top">${img ? `<img src="${esc(img)}" alt="" loading="lazy" width="96" height="96">` : '<div class="ad-noimg">No preview</div>'}
+        <div><h3>${esc(plain(a.ad_name))}</h3>
+          <p class="sub">${esc(plain(a.campaign))} · ${esc(plain(a.adset_name))}</p>
+          <p class="sub"><span class="score ${a.effective_status === 'ACTIVE' ? 'warm' : 'cold'}">${esc(status)}</span> ${esc(AD_TYPE[a.object_type] || '')}${link ? ` · <a href="${esc(link)}" rel="noopener noreferrer" target="_blank">Preview the ad</a>` : ''}</p></div></div>
+      ${text ? `<p class="label">Primary text</p><p class="adtext" dir="auto">${esc(text)}</p>` : '<p class="label">Primary text</p><p class="dim">None</p>'}
+      ${headline ? `<p class="label">Headline</p><p class="adtext" dir="auto">${esc(headline)}</p>` : ''}
+      <dl class="adstats">${stat('Spend', money(a.spend, d.currency))}${stat('Impressions', num(a.impressions))}${stat('Reach', num(a.reach))}${stat('Link clicks', num(a.link_clicks))}${stat('Click rate', pct(ratio(a.link_clicks, a.impressions), 2))}${stat('Leads', num(a.actions_lead))}${stat('Cost per lead', n(a.actions_lead) ? money(ratio(a.spend, a.actions_lead), d.currency) : '—')}</dl>
+    </article>`;
+  }).join('');
+  return `<section><div class="src"><h2>Ads and creative</h2></div><p class="note">${num(ads.rows.length)} ads that delivered in this period, highest spend first. Thumbnails come from Meta and show the first frame for videos.</p><div class="ads">${cards}</div></section>`;
+}
+
 function fmtStamp(v) {
   const d = new Date(v);
   if (!v || Number.isNaN(d.getTime())) return esc(v || '');
@@ -538,6 +582,7 @@ function metaPage(days, client, r) {
   const body = `${metaTiles(d)}
     <div class="card"><h2>Spend per day</h2>${chart(d.daily, 'spend', 'Spend', (v) => `${d.currency} ${dec(v, 2)}`)}</div>
     <div class="card"><h2>Campaigns</h2><p class="note">Reach counts people, so campaign reach adds up to more than the total: one person can see several campaigns.</p>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Reach', 1], ['Link clicks', 1], ['Cost per link click', 1], ['Leads', 1], ['Cost per lead', 1]], d.campaigns.map((c) => [esc(c.campaign), money(c.spend, d.currency), num(c.impressions), num(c.reach), num(c.link_clicks), n(c.link_clicks) ? money(ratio(c.spend, c.link_clicks), d.currency) : '—', num(c.actions_lead), n(c.actions_lead) ? money(ratio(c.spend, c.actions_lead), d.currency) : '—']), 'No campaigns ran in this period.')}</div>
+    ${adsCard(d)}
     ${leadsCard(client, d.leads)}`;
   return shell('/meta-ads', days, client, 'Meta Ads', '', body);
 }
@@ -564,7 +609,7 @@ async function seedSeo() {
   try {
     const read = (f) => JSON.parse(fs.readFileSync(path.join(__dirname, 'data', f), 'utf8'));
     const k = read('keywords.json'); const p = read('prompts.json');
-    const out = await seoCall('?action=seed', { method: 'POST', body: JSON.stringify({ baseline_month: k.baseline_month, baseline_checked: k.baseline_checked, keywords: k.keywords, prompts: p.prompts }) });
+    const out = await seoCall('?action=seed', { method: 'POST', body: JSON.stringify({ keywords: k.keywords, prompts: p.prompts }) });
     console.log(`[seo] lists synced: ${out.keywords} keywords, ${out.prompts} prompts`);
     seoCache = null;
   } catch (e) { console.error(`[seo] list sync failed: ${e.message}`); }
@@ -586,27 +631,63 @@ function rankChange(k) {
 }
 const pathOf = (u) => { try { const x = new URL(u); return decodeURI(x.pathname) || '/'; } catch { return ''; } };
 
+const FEATURE_NAMES = { ai_overview: 'AI Overview', local_pack: 'Map pack', featured_snippet: 'Featured snippet', people_also_ask: 'People also ask', video: 'Videos', images: 'Images', knowledge_graph: 'Knowledge panel', top_stories: 'Top stories', answer_box: 'Answer box', discussions_and_forums: 'Discussions and forums', perspectives: 'Perspectives', short_videos: 'Short videos' };
+const FEATURE_SKIP = new Set(['related_searches', 'people_also_search', 'refinement_chips', 'find_results_on', 'explore_brands']);
+const inMarket = (rows, market) => (market === 'all' ? rows : rows.filter((r) => r.market === market));
+// Add up per-market rows into one row per name
+function combine(rows, nameKey, sumKeys) {
+  const map = new Map();
+  for (const r of rows) {
+    const cur = map.get(r[nameKey]) || { [nameKey]: r[nameKey], weight: 0, weighted: 0 };
+    for (const k of sumKeys) cur[k] = (cur[k] || 0) + n(r[k]);
+    if (r.avg_pos != null) { cur.weight += n(r.keywords); cur.weighted += n(r.avg_pos) * n(r.keywords); }
+    map.set(r[nameKey], cur);
+  }
+  return [...map.values()].map((r) => ({ ...r, avg_pos: r.weight ? r.weighted / r.weight : null }));
+}
+
 function rankingsPage(days, client, res, market) {
   const title = 'Keyword rankings';
   if (!res.ok) return shell('/rankings', days, client, title, 'Checked on Google once a month.', failed(title, res), true);
-  const all = res.data.rankings || [];
-  const rows = market === 'all' ? all : all.filter((k) => k.market === market);
-  const checked = rows.filter((k) => k.month);
+  const d = res.data;
+  const site = String(d.domain || '').toLowerCase();
+  const rows = inMarket(d.rankings || [], market);
+  const checked = rows.filter((k) => k.checked);
   const latest = checked.map((k) => k.month).sort().pop();
-  const fresh = checked.filter((k) => k.status === 'done').length;
-  const within = (n) => checked.filter((k) => k.position != null && k.position <= n).length;
+  const within = (x) => checked.filter((k) => k.position != null && k.position <= x).length;
+  const hasPrev = rows.some((k) => k.has_prev);
   const up = rows.filter((k) => k.has_prev && k.position != null && (k.prev_position == null || k.position < k.prev_position)).length;
   const down = rows.filter((k) => k.has_prev && k.prev_position != null && (k.position == null || k.position > k.prev_position)).length;
-  const pending = Number(res.data.rank_pending || 0);
-  const lede = fresh
+  const pending = Number(d.rank_pending || 0);
+  const detailPending = Number(d.rank_detail_pending || 0);
+  const lede = checked.length
     ? `Position on Google for each keyword, top 30 results, checked once a month. Latest check: ${esc(fmtMonth(latest))}.`
-    : 'Position on Google for each keyword. The first monthly check has not run yet, so these are the February 2026 positions from the SEO sheet.';
-  const notice = pending ? `<div class="card"><p class="lede">This month's check is in progress: ${num(pending)} keywords still to come. Results fill in over the next hour.</p></div>` : '';
+    : 'Position on Google for each keyword, top 30 results. The first monthly check has not finished yet.';
+  let notice = '';
+  if (pending) notice = `<div class="card"><p class="lede">This month's check is in progress: ${num(pending)} keywords still to come.</p></div>`;
+  else if (detailPending) notice = `<div class="card"><p class="lede">Positions are complete. Competitor and search feature details are still loading for ${num(detailPending)} keywords.</p></div>`;
+
+  // Who holds the top 10
+  const totals = d.rank_slot_totals || {};
+  const slotTotal = market === 'all' ? Object.values(totals).reduce((a, v) => a + n(v), 0) : n(totals[market]);
+  const rivals = top(combine(inMarket(d.rank_slots || [], market), 'domain', ['keywords', 'top3']), 'keywords', 15);
+  const rivalsCard = rivals.length ? `<div class="card"><h2>Who holds the top 10</h2><p class="note">Sites that appear most often in the first 10 results across these keywords. Share is the portion of all top 10 places a site holds.</p>${table(
+    [['Site'], ['Keywords in top 10', 1], ['Share of top 10 places', 1], ['In top 3', 1], ['Average position', 1]],
+    rivals.map((r) => [r.domain === site ? `<b>${esc(r.domain)}</b> <span class="tag">You</span>` : esc(r.domain), num(r.keywords), slotTotal ? pct(r.keywords / slotTotal) : '—', num(r.top3), r.avg_pos != null ? dec(r.avg_pos) : '—']))}</div>` : '';
+
+  // Search result features
+  const feats = top(combine(inMarket(d.rank_features || [], market).filter((f) => !FEATURE_SKIP.has(f.feature)), 'feature', ['keywords', 'with_site']), 'keywords', 12);
+  const featName = (f) => FEATURE_NAMES[f] || String(f).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+  const featCard = feats.length ? `<div class="card"><h2>Search result features</h2><p class="note">Extra blocks Google showed for these keywords, and how often ${esc(client.name)} appears inside them. AI Overviews that load late on the page can be missed, so that row may undercount.</p>${table(
+    [['Feature'], ['Keywords showing it', 1], [`With ${client.name} in it`, 1], ['Share', 1]],
+    feats.map((f) => [esc(featName(f.feature)), num(f.keywords), num(f.with_site), f.keywords ? pct(f.with_site / f.keywords, 0) : '—']))}</div>` : '';
+
+  const head = [['Keyword'], ...(market === 'all' ? [['Market']] : []), ['Position', 1], ...(hasPrev ? [['Change', 1]] : []), ['Ranking page']];
   const body = `${marketPills('/rankings', market, days)}${notice}
-    <div class="tiles">${tile('Keywords tracked', num(rows.length))}${tile('In the top 3', num(within(3)))}${tile('In the top 10', num(within(10)))}${tile('In the top 30', num(within(30)))}${tile('Moved up', num(up))}${tile('Moved down', num(down))}</div>
-    <div class="card"><h2>Keywords</h2><p class="note">Change compares with the previous check. A dash under Position means the site was not in the top 30.</p>${table(
-    [['Keyword'], ...(market === 'all' ? [['Market']] : []), ['Position', 1], ['Change', 1], ['Monthly searches', 1], ['Ranking page']],
-    rows.map((k) => [esc(k.keyword), ...(market === 'all' ? [esc(MARKET_NAMES[k.market] || k.market)] : []), k.position != null ? num(k.position) : '<span class="dim">—</span>', rankChange(k), k.search_volume != null ? num(k.search_volume) : '<span class="dim">—</span>', k.url ? `<a href="${esc(k.url)}" rel="noopener noreferrer" target="_blank">${esc(pathOf(k.url))}</a>` : '<span class="dim">—</span>']),
+    <div class="tiles">${tile('Keywords tracked', num(rows.length))}${tile('In the top 3', num(within(3)))}${tile('In the top 10', num(within(10)))}${tile('In the top 30', num(within(30)))}${tile('Not in the top 30', num(checked.filter((k) => k.position == null).length))}${hasPrev ? tile('Moved up', num(up)) + tile('Moved down', num(down)) : ''}</div>
+    <div class="two">${rivalsCard}${featCard}</div>
+    <div class="card"><h2>Keywords</h2><p class="note">A dash under Position means the site was not in the top 30.${hasPrev ? ' Change compares with the previous monthly check.' : ' Changes will show from the second monthly check.'}</p>${table(head,
+    rows.map((k) => [esc(k.keyword), ...(market === 'all' ? [esc(MARKET_NAMES[k.market] || k.market)] : []), k.position != null ? num(k.position) : '<span class="dim">—</span>', ...(hasPrev ? [rankChange(k)] : []), k.url ? `<a href="${esc(k.url)}" rel="noopener noreferrer" target="_blank">${esc(pathOf(k.url))}</a>` : '<span class="dim">—</span>']),
     'No keywords in this market.')}</div>`;
   return shell('/rankings', days, client, title, lede, body, true);
 }
@@ -637,12 +718,23 @@ function promptsPage(days, client, res, market) {
     return '<span class="dim">No change</span>';
   };
   const others = (p) => { const list = (p.brands || []).filter((b) => !/prez\s?lab/i.test(b)).slice(0, 5); return list.length ? esc(list.join(', ')) : '<span class="dim">—</span>'; };
+  const isBrand = (b) => /prez\s?lab|بريز\s?لاب/i.test(b);
+  const site = String(res.data.domain || '').toLowerCase();
+  const brands = top(combine(inMarket(res.data.prompt_brands || [], market), 'brand', ['prompts']), 'prompts', 15);
+  const brandCard = brands.length ? `<div class="card"><h2>Companies ChatGPT names most</h2><p class="note">How many of the checked prompts each company was named in.</p>${table(
+    [['Company'], ['Prompts', 1], ['Share of prompts', 1]],
+    brands.map((b) => [isBrand(b.brand) ? `<b>${esc(b.brand)}</b> <span class="tag">You</span>` : esc(b.brand), num(b.prompts), done.length ? pct(b.prompts / done.length, 0) : '—']))}</div>` : '';
+  const srcs = top(combine(inMarket(res.data.prompt_sources || [], market), 'domain', ['prompts']), 'prompts', 15);
+  const sourceCard = srcs.length ? `<div class="card"><h2>Sites ChatGPT cites</h2><p class="note">The pages it drew on for these answers. Being listed or mentioned on the sites near the top helps you get named.</p>${table(
+    [['Site'], ['Prompts citing it', 1]],
+    srcs.map((x) => [x.domain === site || x.domain.endsWith(`.${site}`) ? `<b>${esc(x.domain)}</b> <span class="tag">You</span>` : esc(x.domain), num(x.prompts)]))}</div>` : '';
   const body = `${marketPills('/chatgpt', market, days)}${notice}
     <div class="tiles">${tile('Prompts tracked', num(rows.length))}${tile('Mentioned in', done.length ? `${num(mentioned.length)} of ${num(done.length)}` : '—')}${tile('Mention rate', done.length ? pct(mentioned.length / done.length, 0) : '—')}${tile('Site cited as a source', done.length ? num(done.filter((p) => p.cited).length) : '—')}${tile('Average place when named', placed.length ? dec(placed.reduce((a, p) => a + p.position, 0) / placed.length) : '—')}</div>
     <div class="card"><h2>Prompts</h2><p class="note">Place is the order in which ChatGPT named ${esc(client.name)} among the companies in its answer. ChatGPT's answers vary from one ask to the next, so treat a single month as a sample.</p>${table(
     [['Prompt'], ...(market === 'all' ? [['Market']] : []), ['Result'], ['Place', 1], ['Source cited'], ['Since last month'], ['Other companies named']],
     rows.map((p) => [`<span dir="auto">${esc(p.prompt)}</span>`, ...(market === 'all' ? [esc(MARKET_NAMES[p.market] || p.market)] : []), state(p), p.position != null ? num(p.position) : '<span class="dim">—</span>', p.status === 'done' ? (p.cited ? 'Yes' : 'No') : '<span class="dim">—</span>', trend(p), others(p)]),
-    'No prompts in this market.')}</div>`;
+    'No prompts in this market.')}</div>
+    <div class="two">${brandCard}${sourceCard}</div>`;
   return shell('/chatgpt', days, client, title, lede, body, true);
 }
 
