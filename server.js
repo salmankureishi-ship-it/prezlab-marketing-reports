@@ -635,6 +635,8 @@ function rankChange(k) {
 const pathOf = (u) => { try { const x = new URL(u); return decodeURI(x.pathname) || '/'; } catch { return ''; } };
 
 const FEATURE_NAMES = { ai_overview: 'AI Overview', local_pack: 'Map pack', featured_snippet: 'Featured snippet', people_also_ask: 'People also ask', video: 'Videos', images: 'Images', knowledge_graph: 'Knowledge panel', top_stories: 'Top stories', answer_box: 'Answer box', discussions_and_forums: 'Discussions and forums', perspectives: 'Perspectives', short_videos: 'Short videos' };
+// Google loads these blocks after the page; the standard check sees the block but not its contents
+const UNMEASURED = new Set(['ai_overview', 'people_also_ask']);
 const FEATURE_SKIP = new Set(['related_searches', 'people_also_search', 'refinement_chips', 'find_results_on', 'explore_brands']);
 const inMarket = (rows, market) => (market === 'all' ? rows : rows.filter((r) => r.market === market));
 // Add up per-market rows into one row per name
@@ -681,9 +683,11 @@ function rankingsPage(days, client, res, market) {
   // Search result features
   const feats = top(combine(inMarket(d.rank_features || [], market).filter((f) => !FEATURE_SKIP.has(f.feature)), 'feature', ['keywords', 'with_site']), 'keywords', 12);
   const featName = (f) => FEATURE_NAMES[f] || String(f).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
-  const featCard = feats.length ? `<div class="card"><h2>Search result features</h2><p class="note">Extra blocks Google showed for these keywords, and how often ${esc(client.name)} appears inside them. AI Overviews that load late on the page can be missed, so that row may undercount.</p>${table(
+  const featCard = feats.length ? `<div class="card"><h2>Search result features</h2><p class="note">Extra blocks Google showed for these keywords, and how often ${esc(client.name)} appears inside them. For AI Overviews and People also ask, the check records that the block appeared but not what is inside it, so whether ${esc(client.name)} is in them is not measured yet.</p>${table(
     [['Feature'], ['Keywords showing it', 1], [`With ${client.name} in it`, 1], ['Share', 1]],
-    feats.map((f) => [esc(featName(f.feature)), num(f.keywords), num(f.with_site), f.keywords ? pct(f.with_site / f.keywords, 0) : '—']))}</div>` : '';
+    feats.map((f) => (UNMEASURED.has(f.feature)
+      ? [esc(featName(f.feature)), num(f.keywords), '<span class="dim">Not measured yet</span>', '<span class="dim">—</span>']
+      : [esc(featName(f.feature)), num(f.keywords), num(f.with_site), f.keywords ? pct(f.with_site / f.keywords, 0) : '—'])))}</div>` : '';
 
   const head = [['Keyword'], ...(market === 'all' ? [['Market']] : []), ['Position', 1], ...(hasPrev ? [['Change', 1]] : []), ['Ranking page']];
   const body = `${marketPills('/rankings', market, days)}${notice}
