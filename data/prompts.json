@@ -18,7 +18,7 @@
     { "market": "uae_en", "prompt": "Who can design a keynote presentation for a conference in Dubai?" },
     { "market": "uae_en", "prompt": "Which agencies offer presentation storytelling and content writing in the UAE?" },
     { "market": "uae_en", "prompt": "Best agencies for custom PowerPoint template design in the UAE" },
-    { "market": "uae_en", "prompt": "Which presentation design agencies work with consulting firms in the Middle East?" },
+    { "market": "uae_en", "prompt": "Which presentation design agencies in the UAE work with consulting firms?" },
     { "market": "uae_en", "prompt": "How much does professional presentation design cost in Dubai, and which agencies should I consider?" },
     { "market": "uae_en", "prompt": "Should I hire a presentation design agency or a freelancer in Dubai? Which agencies are good?" },
 
@@ -33,7 +33,7 @@
     { "market": "ksa_en", "prompt": "Where can I outsource PowerPoint design in Saudi Arabia?" },
     { "market": "ksa_en", "prompt": "Which companies offer infographic and data visualization design in Saudi Arabia?" },
     { "market": "ksa_en", "prompt": "Who can design a company profile and sales deck in Riyadh?" },
-    { "market": "ksa_en", "prompt": "Which presentation design agencies serve the GCC region?" },
+    { "market": "ksa_en", "prompt": "Which presentation design agencies work with consulting firms in Saudi Arabia?" },
 
     { "market": "uae_ar", "prompt": "ما هي أفضل شركات تصميم العروض التقديمية في دبي؟" },
     { "market": "uae_ar", "prompt": "أريد شركة لتصميم عرض بوربوينت احترافي في الإمارات، من تنصحني؟" },
@@ -53,6 +53,6 @@
     { "market": "ksa_ar", "prompt": "من يصمم عروض المستثمرين للشركات الناشئة في السعودية؟" },
     { "market": "ksa_ar", "prompt": "أفضل شركات تصميم الإنفوجرافيك وتصوير البيانات في الرياض" },
     { "market": "ksa_ar", "prompt": "أين أجد شركة تصمم ملف تعريفي للشركة وعرض مبيعات في السعودية؟" },
-    { "market": "ksa_ar", "prompt": "ما هي أفضل وكالات تصميم العروض التقديمية في الخليج؟" }
+    { "market": "ksa_ar", "prompt": "ما هي أفضل وكالات تصميم العروض التقديمية للشركات الاستشارية في السعودية؟" }
   ]
 }

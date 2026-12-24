@@ -242,6 +242,9 @@ const CSS2 = `
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
 .move { font-weight:600; white-space:nowrap; }
+.more { margin-top:14px; border-top:1px solid var(--line); padding-top:12px; font-size:14px; }
+.more summary { cursor:pointer; font-weight:600; color:var(--accent); }
+.more ol { margin:10px 0 0; padding-left:22px; display:flex; flex-direction:column; gap:6px; }
 .ads { display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; }
 .ad { background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.16); border-radius:22px; padding:18px; -webkit-backdrop-filter:blur(22px) saturate(160%); backdrop-filter:blur(22px) saturate(160%); box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 10px 30px rgba(0,0,0,.22); min-width:0; }
 .ad-top { display:flex; gap:14px; align-items:flex-start; margin-bottom:12px; }
@@ -692,6 +695,19 @@ function rankingsPage(days, client, res, market) {
   return shell('/rankings', days, client, title, lede, body, true);
 }
 
+// One name per company, however ChatGPT writes it
+const GENERIC_FIRST = new Set(['the', 'presentation', 'presentations', 'design', 'creative', 'digital', 'pitch', 'slide', 'slides', 'ppt', 'powerpoint', 'studio', 'agency', 'brand', 'make', 'solid', 'شركة', 'وكالة', 'مؤسسة', 'استوديو']);
+const cleanWord = (w) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+function brandLabel(raw) {
+  return String(raw || '').split(/\s+[-–—|:]\s+/)[0].replace(/\s+(llc|l\.l\.c\.?|fz-?llc|fzco|fze|ltd\.?|inc\.?|co\.?)$/i, '').replace(/[.,]+$/, '').trim();
+}
+function brandKey(raw) {
+  const words = brandLabel(raw).split(/\s+/).map(cleanWord).filter(Boolean);
+  if (!words.length) return '';
+  return GENERIC_FIRST.has(words[0]) && words[1] ? `${words[0]} ${words[1]}` : words[0];
+}
+const isOurBrand = (key) => /^(prezlab|prez|بريزلاب|بريز)/.test(key);
+
 function promptsPage(days, client, res, market) {
   const title = 'ChatGPT prompts';
   if (!res.ok) return shell('/chatgpt', days, client, title, 'Checked on ChatGPT once a month.', failed(title, res), true);
@@ -700,7 +716,10 @@ function promptsPage(days, client, res, market) {
   const done = rows.filter((p) => p.status === 'done');
   const latest = done.map((p) => p.month).sort().pop();
   const mentioned = done.filter((p) => p.mentioned);
-  const placed = mentioned.filter((p) => p.position != null);
+  const grouped = (p) => { const keys = []; const labels = []; for (const raw of p.brands || []) { const k = brandKey(raw); if (k && !keys.includes(k)) { keys.push(k); labels.push(brandLabel(raw)); } } return { keys, labels }; };
+  const placeOf = (p) => { const i = grouped(p).keys.findIndex(isOurBrand); return i >= 0 ? i + 1 : null; };
+  const others = (p) => { const g = grouped(p); const list = g.labels.filter((_, i) => !isOurBrand(g.keys[i])).slice(0, 5); return list.length ? esc(list.join(', ')) : '<span class="dim">—</span>'; };
+  const placed = mentioned.filter((p) => placeOf(p) != null);
   const pending = Number(res.data.prompt_pending || 0);
   const lede = done.length
     ? `Whether ChatGPT names ${esc(client.name)} when asked these non-branded questions. Checked once a month with web search on. Latest check: ${esc(fmtMonth(latest))}.`
@@ -717,22 +736,40 @@ function promptsPage(days, client, res, market) {
     if (!p.mentioned && p.prev_mentioned) return '<span class="move down">No longer mentioned</span>';
     return '<span class="dim">No change</span>';
   };
-  const others = (p) => { const list = (p.brands || []).filter((b) => !/prez\s?lab/i.test(b)).slice(0, 5); return list.length ? esc(list.join(', ')) : '<span class="dim">—</span>'; };
-  const isBrand = (b) => /prez\s?lab|بريز\s?لاب/i.test(b);
-  const site = String(res.data.domain || '').toLowerCase();
-  const brands = top(combine(inMarket(res.data.prompt_brands || [], market), 'brand', ['prompts']), 'prompts', 15);
-  const brandCard = brands.length ? `<div class="card"><h2>Companies ChatGPT names most</h2><p class="note">How many of the checked prompts each company was named in.</p>${table(
+  // ChatGPT writes the same company several ways ("PrezLab", "Prezlab - Presentation Design Agency Dubai").
+  // Group them under one name, and count each prompt once per company.
+  const tally = new Map();
+  for (const p of done) {
+    const seen = new Set();
+    for (const raw of p.brands || []) {
+      const key = brandKey(raw);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const t = tally.get(key) || { key, names: new Map(), prompts: 0 };
+      t.prompts++;
+      const label = brandLabel(raw);
+      t.names.set(label, (t.names.get(label) || 0) + 1);
+      tally.set(key, t);
+    }
+  }
+  const brands = [...tally.values()].map((t) => ({ ...t, brand: [...t.names.entries()].sort((x, y) => y[1] - x[1] || x[0].length - y[0].length)[0][0] }))
+    .sort((x, y) => y.prompts - x.prompts || x.brand.localeCompare(y.brand)).slice(0, 15);
+  const ours = brands.findIndex((x) => isOurBrand(x.key));
+  const standing = !done.length ? '' : ours === 0 ? `${esc(client.name)} is the company named most often here.` : ours > 0 ? `${esc(client.name)} is number ${ours + 1} here.` : `${esc(client.name)} is not among the companies named here.`;
+  const checkedList = `<details class="more"><summary>Show the ${num(done.length)} prompts checked</summary><ol>${done.map((p) => `<li><span dir="auto">${esc(p.prompt)}</span> <span class="dim">· ${esc(MARKET_NAMES[p.market] || p.market)} · ${(p.brands || []).some((x) => isOurBrand(brandKey(x))) ? 'named you' : 'did not name you'}</span></li>`).join('')}</ol></details>`;
+  const brandCard = brands.length ? `<div class="card"><h2>Companies ChatGPT names most</h2><p class="note">How many of the checked prompts listed each company. ${standing} This counts companies ChatGPT listed as a business, so a passing mention in the text is not included and your figure can be lower than the mention count above.</p>${table(
     [['Company'], ['Prompts', 1], ['Share of prompts', 1]],
-    brands.map((b) => [isBrand(b.brand) ? `<b>${esc(b.brand)}</b> <span class="tag">You</span>` : esc(b.brand), num(b.prompts), done.length ? pct(b.prompts / done.length, 0) : '—']))}</div>` : '';
+    brands.map((x) => [isOurBrand(x.key) ? `<b>${esc(x.brand)}</b> <span class="tag">You</span>` : esc(x.brand), num(x.prompts), pct(x.prompts / done.length, 0)]))}${checkedList}</div>` : '';
+  const site = String(res.data.domain || '').toLowerCase();
   const srcs = top(combine(inMarket(res.data.prompt_sources || [], market), 'domain', ['prompts']), 'prompts', 15);
   const sourceCard = srcs.length ? `<div class="card"><h2>Sites ChatGPT cites</h2><p class="note">The pages it drew on for these answers. Being listed or mentioned on the sites near the top helps you get named.</p>${table(
     [['Site'], ['Prompts citing it', 1]],
-    srcs.map((x) => [x.domain === site || x.domain.endsWith(`.${site}`) ? `<b>${esc(x.domain)}</b> <span class="tag">You</span>` : esc(x.domain), num(x.prompts)]))}</div>` : '';
+    srcs.map((x) => [x.domain === site || x.domain.endsWith(`.${site}`) ? `<b>${esc(x.domain)}</b> <span class="tag">You</span>` : esc(x.domain), num(x.prompts)]))}${checkedList}</div>` : '';
   const body = `${marketPills('/chatgpt', market, days)}${notice}
-    <div class="tiles">${tile('Prompts tracked', num(rows.length))}${tile('Mentioned in', done.length ? `${num(mentioned.length)} of ${num(done.length)}` : '—')}${tile('Mention rate', done.length ? pct(mentioned.length / done.length, 0) : '—')}${tile('Site cited as a source', done.length ? num(done.filter((p) => p.cited).length) : '—')}${tile('Average place when named', placed.length ? dec(placed.reduce((a, p) => a + p.position, 0) / placed.length) : '—')}</div>
+    <div class="tiles">${tile('Prompts tracked', num(rows.length))}${tile('Mentioned in', done.length ? `${num(mentioned.length)} of ${num(done.length)}` : '—')}${tile('Mention rate', done.length ? pct(mentioned.length / done.length, 0) : '—')}${tile('Site cited as a source', done.length ? num(done.filter((p) => p.cited).length) : '—')}${tile('Average place when named', placed.length ? dec(placed.reduce((a, p) => a + placeOf(p), 0) / placed.length) : '—')}</div>
     <div class="card"><h2>Prompts</h2><p class="note">Place is the order in which ChatGPT named ${esc(client.name)} among the companies in its answer. ChatGPT's answers vary from one ask to the next, so treat a single month as a sample.</p>${table(
     [['Prompt'], ...(market === 'all' ? [['Market']] : []), ['Result'], ['Place', 1], ['Source cited'], ['Since last month'], ['Other companies named']],
-    rows.map((p) => [`<span dir="auto">${esc(p.prompt)}</span>`, ...(market === 'all' ? [esc(MARKET_NAMES[p.market] || p.market)] : []), state(p), p.position != null ? num(p.position) : '<span class="dim">—</span>', p.status === 'done' ? (p.cited ? 'Yes' : 'No') : '<span class="dim">—</span>', trend(p), others(p)]),
+    rows.map((p) => [`<span dir="auto">${esc(p.prompt)}</span>`, ...(market === 'all' ? [esc(MARKET_NAMES[p.market] || p.market)] : []), state(p), placeOf(p) != null ? num(placeOf(p)) : '<span class="dim">—</span>', p.status === 'done' ? (p.cited ? 'Yes' : 'No') : '<span class="dim">—</span>', trend(p), others(p)]),
     'No prompts in this market.')}</div>
     <div class="two">${brandCard}${sourceCard}</div>`;
   return shell('/chatgpt', days, client, title, lede, body, true);
