@@ -1,0 +1,490 @@
+// Prezlab marketing reports: a small password-protected reporting app.
+// No dependencies: Node's built-in http and crypto, and fetch (Node 18+).
+//
+// Environment variables:
+//   DASHBOARD_PASSWORD  the password for signing in (set this in Render, never in code)
+//   WINDSOR_API_KEY     Windsor.ai API key used to read GA4, Search Console, Google Ads and Meta Ads
+//   SESSION_SECRET      optional; if unset, sessions reset whenever the app restarts
+//   WINDSOR_BASE        optional; only for local testing against a mock
+'use strict';
+
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const PORT = Number(process.env.PORT || 3000);
+const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
+const WINDSOR_KEY = process.env.WINDSOR_API_KEY || '';
+const WINDSOR_BASE = process.env.WINDSOR_BASE || 'https://connectors.windsor.ai';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_HOURS = 12;
+const PERIODS = [7, 28, 90];
+const CACHE_MINUTES = 30;
+
+// One entry per client. Account IDs are the ones shown in Windsor.ai.
+const CLIENTS = {
+  prezlab: {
+    name: 'Prezlab',
+    ga4: '387763418',
+    gsc: 'https://prezlab.com/',
+    google_ads: '786-938-9143',
+    facebook: '900964514051792',
+  },
+};
+
+// ---------- helpers ----------
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v) => Number(v || 0).toLocaleString('en-GB');
+
+function safeEqual(a, b) {
+  const x = crypto.createHash('sha256').update(String(a)).digest();
+  const y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y);
+}
+
+function sign(value) {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(value).digest('hex');
+}
+function makeSession() {
+  const expires = String(Date.now() + SESSION_HOURS * 3600 * 1000);
+  return `${expires}.${sign(expires)}`;
+}
+function validSession(cookieHeader) {
+  const m = /(?:^|;\s*)rv_session=([^;]+)/.exec(cookieHeader || '');
+  if (!m) return false;
+  const [expires, mac] = m[1].split('.');
+  if (!expires || !mac || !safeEqual(mac, sign(expires))) return false;
+  return Number(expires) > Date.now();
+}
+
+// Slow down password guessing: 8 attempts per address per 15 minutes
+const attempts = new Map();
+function tooManyAttempts(ip) {
+  const now = Date.now();
+  const recent = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60 * 1000);
+  attempts.set(ip, recent);
+  return recent.length >= 8;
+}
+function noteAttempt(ip) {
+  const list = attempts.get(ip) || [];
+  list.push(Date.now());
+  attempts.set(ip, list);
+}
+
+function readBody(req, limit = 4096) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://newsite.prezlab.com; form-action 'self'; base-uri 'none'",
+    'x-robots-tag': 'noindex, nofollow',
+    ...headers,
+  });
+  res.end(body);
+}
+const redirect = (res, to, headers = {}) => send(res, 303, '', { location: to, ...headers });
+// ---------- pages ----------
+
+const LOGO = 'https://newsite.prezlab.com/wp-content/uploads/2026/09/prezlab-Logo.png.webp';
+const FONT = 'https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap';
+
+// Prezlab brand: deep teal ground, pale aqua accent, Figtree, square buttons, 12px cards
+const CSS = `
+:root { color-scheme: dark; --bg:#002528; --panel:#00363B; --fg:#FFFFFF; --muted:#9FC7CC; --line:rgba(182,237,243,.16); --accent:#B6EDF3; --ink:#0B2427; --bar:rgba(182,237,243,.28); --bad:#FFB4AB; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 Figtree, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.wrap { max-width:1180px; margin:0 auto; padding:24px 16px 56px; display:flex; flex-direction:column; gap:20px; }
+.brand { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-bottom:16px; border-bottom:1px solid var(--line); }
+.brand img { height:28px; width:auto; display:block; color:var(--accent); font-weight:700; }
+.top { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; justify-content:space-between; }
+h1 { font-size:26px; line-height:1.15; font-weight:700; letter-spacing:.04em; text-transform:uppercase; margin:0 0 6px; }
+h2 { font-size:15px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); margin:0 0 4px; }
+.lede, .note, .sub { color:var(--muted); margin:0; }
+.note { font-size:13px; margin-bottom:12px; }
+.sub { font-size:13px; margin-top:4px; }
+.lede b { color:var(--fg); font-weight:600; }
+.tools { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.pill { display:inline-block; padding:7px 14px; border:1px solid var(--line); border-radius:0; color:var(--fg); text-decoration:none; font-size:13px; font-weight:600; background:transparent; }
+.pill.on { background:var(--accent); border-color:var(--accent); color:var(--ink); }
+button.pill { cursor:pointer; font-family:inherit; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:12px; }
+.two { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:20px; }
+.card { background:var(--panel); border-radius:12px; padding:20px; min-width:0; }
+.label { font-size:13px; color:var(--muted); margin:0 0 4px; }
+.big { font-size:32px; line-height:1.1; font-weight:600; color:var(--accent); font-variant-numeric:tabular-nums; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:15px; }
+th { text-align:left; font-size:12px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); padding:6px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+td { padding:10px; border-bottom:1px solid var(--line); vertical-align:top; }
+tr:last-child td { border-bottom:0; }
+.r { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.name { font-weight:600; min-width:170px; }
+.page { overflow-wrap:anywhere; min-width:170px; }
+.when, .dim { white-space:nowrap; color:var(--muted); }
+.tag { display:inline-block; margin-left:8px; padding:1px 7px; font-size:11px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; background:var(--accent); color:var(--ink); vertical-align:middle; }
+.tag.alt { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+.score { display:inline-block; padding:2px 8px; font-size:12px; font-weight:700; letter-spacing:.03em; white-space:nowrap; }
+.score.hot { background:#FFB86B; color:#2A1600; }
+.score.warm { background:var(--accent); color:var(--ink); }
+.score.cold { border:1px solid var(--line); color:var(--muted); }
+.big.small { font-size:20px; line-height:1.6; }
+td a { color:var(--fg); text-decoration:underline; text-decoration-color:var(--accent); text-underline-offset:3px; }
+.visit { border-top:1px solid var(--line); padding-top:14px; margin-top:14px; }
+.visit-head { margin:0 0 8px; font-weight:600; color:var(--accent); font-size:14px; }
+.steps { list-style:none; margin:0; padding:0; font-size:15px; }
+.steps li { display:grid; grid-template-columns:28px 76px minmax(0, 1fr) 96px 76px; gap:10px; padding:7px 0; border-bottom:1px solid var(--line); align-items:start; }
+.steps li:last-child { border-bottom:0; }
+.steps .steps-head { font-size:12px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); }
+.steps .n { color:var(--muted); font-variant-numeric:tabular-nums; }
+.acts { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+.act { display:inline-block; padding:2px 8px; font-size:12px; font-weight:600; background:var(--accent); color:var(--ink); }
+h2 a { color:var(--accent); }
+@media (max-width:560px) { .steps li { grid-template-columns:22px 62px minmax(0, 1fr) 64px; } .steps li span:last-child { display:none; } }
+.bars { display:flex; flex-direction:column; gap:10px; }
+.bar { display:grid; grid-template-columns:minmax(110px, 38%) 1fr minmax(3ch, auto); gap:10px; align-items:center; font-size:15px; }
+.bar span:first-child { overflow-wrap:anywhere; }
+.track { height:8px; background:rgba(182,237,243,.10); overflow:hidden; }
+.fill { height:100%; min-width:2px; background:var(--bar); }
+.fill.id { background:var(--accent); }
+.empty { color:var(--muted); margin:0; }
+.error { color:var(--bad); margin:0; }
+.login { max-width:380px; margin:10vh auto 0; }
+.login img { height:30px; margin-bottom:24px; display:block; color:var(--accent); font-weight:700; }
+.login label { display:block; font-size:13px; color:var(--muted); margin:16px 0 6px; }
+.login input { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:0; background:var(--bg); color:var(--fg); font:inherit; }
+.login input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+.login button { margin-top:18px; width:100%; padding:12px; border:0; border-radius:0; background:var(--accent); color:var(--ink); font:inherit; font-weight:700; cursor:pointer; }
+a { color:var(--accent); }
+code { color:var(--accent); }
+`;
+
+function page(title, body) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(title)}</title><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="${FONT}"><style>${CSS}${CSS2}</style></head><body>${body}</body></html>`;
+}
+const logo = `<img src="${LOGO}" alt="Prezlab" height="28">`;
+
+function loginPage(message) {
+  return page('Sign in', `<div class="wrap"><div class="card login">
+    ${logo}
+    <h1>Marketing reports</h1>
+    <p class="lede">Sign in to see the reports.</p>
+    ${message ? `<p class="error" role="alert">${esc(message)}</p>` : ''}
+    <form method="post" action="/login">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit">Sign in</button>
+    </form></div></div>`);
+}
+
+function setupPage(missing) {
+  return page('Setup needed', `<div class="wrap"><div class="card login">
+    ${logo}
+    <h1>Setup needed</h1>
+    <p class="lede">This dashboard isn't configured yet. In Render, open this service's Environment page and add:</p>
+    <ul>${missing.map((m) => `<li><code>${esc(m)}</code></li>`).join('')}</ul>
+    <p class="note">The app restarts by itself after you save.</p></div></div>`);
+}
+
+const CSS2 = `
+.nav { display:flex; gap:8px; flex-wrap:wrap; }
+.tiles .big { font-size:26px; white-space:nowrap; }
+.tiles { grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); }
+.delta { font-size:13px; color:var(--muted); margin:6px 0 0; font-variant-numeric:tabular-nums; }
+.delta b { color:var(--fg); font-weight:600; }
+.chart { width:100%; height:auto; display:block; }
+.chart .line { fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+.chart .area { fill:rgba(182,237,243,.10); }
+.chart .grid { stroke:var(--line); stroke-width:1; }
+.chart text { fill:var(--muted); font-size:11px; font-family:inherit; }
+.src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+.src a { font-size:13px; font-weight:600; }
+`;
+
+// ---------- dates ----------
+
+const DAY = 86400000;
+const iso = (d) => d.toISOString().slice(0, 10);
+// Complete days only, in Dubai time: the range ends yesterday.
+function ranges(days) {
+  const todayDubai = new Date(Date.now() + 4 * 3600 * 1000);
+  const end = new Date(Date.UTC(todayDubai.getUTCFullYear(), todayDubai.getUTCMonth(), todayDubai.getUTCDate()) - DAY);
+  const start = new Date(end.getTime() - (days - 1) * DAY);
+  const prevEnd = new Date(start.getTime() - DAY);
+  const prevStart = new Date(prevEnd.getTime() - (days - 1) * DAY);
+  return { cur: [iso(start), iso(end)], prev: [iso(prevStart), iso(prevEnd)] };
+}
+const fmtDay = (s) => new Date(`${s}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+// ---------- Windsor.ai ----------
+
+const cache = new Map();
+async function windsor(connector, account, fields, [from, to]) {
+  const key = [connector, account, fields.join(','), from, to].join('|');
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MINUTES * 60000) return hit.rows;
+  const qs = new URLSearchParams({ api_key: WINDSOR_KEY, fields: fields.join(','), date_from: from, date_to: to, select_accounts: account });
+  let res;
+  try {
+    res = await fetch(`${WINDSOR_BASE}/${connector}?${qs}`, { signal: AbortSignal.timeout(90000) });
+  } catch (e) {
+    // Never include the URL in errors: it carries the API key.
+    throw new Error(e && e.name === 'TimeoutError' ? 'Windsor.ai took too long to answer' : 'Could not reach Windsor.ai');
+  }
+  if (!res.ok) throw new Error(`Windsor.ai answered with status ${res.status}`);
+  let body;
+  try { body = await res.json(); } catch { throw new Error('Windsor.ai sent an unreadable answer'); }
+  const rows = Array.isArray(body) ? body : body && Array.isArray(body.data) ? body.data : null;
+  if (!rows) throw new Error('Windsor.ai sent an unexpected answer');
+  cache.set(key, { at: Date.now(), rows });
+  if (cache.size > 400) cache.delete(cache.keys().next().value);
+  return rows;
+}
+
+const n = (v) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+const sum = (rows, k) => rows.reduce((a, r) => a + n(r[k]), 0);
+const top = (rows, k, limit) => [...rows].sort((a, b) => n(b[k]) - n(a[k])).slice(0, limit);
+const byDate = (rows) => [...rows].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+const first = (rows) => rows[0] || {};
+
+async function loadGa4(c, r) {
+  const T = ['sessions', 'totalusers', 'engaged_sessions', 'screen_page_views', 'conversions'];
+  const [cur, prev, daily, channels, pages, landing] = await Promise.all([
+    windsor('googleanalytics4', c.ga4, T, r.cur),
+    windsor('googleanalytics4', c.ga4, T, r.prev),
+    windsor('googleanalytics4', c.ga4, ['date', 'sessions'], r.cur),
+    windsor('googleanalytics4', c.ga4, ['session_default_channel_group', 'sessions', 'engaged_sessions', 'conversions'], r.cur),
+    windsor('googleanalytics4', c.ga4, ['page_path', 'screen_page_views'], r.cur),
+    windsor('googleanalytics4', c.ga4, ['landing_page', 'sessions', 'engaged_sessions', 'conversions'], r.cur),
+  ]);
+  const tot = (rows) => { const t = first(rows); return { sessions: n(t.sessions), users: n(t.totalusers), engaged: n(t.engaged_sessions), views: n(t.screen_page_views), keyEvents: n(t.conversions) }; };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), channels: top(channels, 'sessions', 12), pages: top(pages, 'screen_page_views', 15), landing: top(landing, 'sessions', 15) };
+}
+
+async function loadGsc(c, r) {
+  const D = ['date', 'clicks', 'impressions', 'position'];
+  const M = ['clicks', 'impressions', 'ctr', 'position'];
+  const [daily, prevDaily, queries, pages, countries] = await Promise.all([
+    windsor('searchconsole', c.gsc, D, r.cur),
+    windsor('searchconsole', c.gsc, D, r.prev),
+    windsor('searchconsole', c.gsc, ['query', ...M], r.cur),
+    windsor('searchconsole', c.gsc, ['page', ...M], r.cur),
+    windsor('searchconsole', c.gsc, ['country', 'clicks', 'impressions'], r.cur),
+  ]);
+  const tot = (rows) => {
+    const clicks = sum(rows, 'clicks'); const impressions = sum(rows, 'impressions');
+    const weighted = rows.reduce((a, x) => a + n(x.position) * n(x.impressions), 0);
+    return { clicks, impressions, ctr: impressions ? clicks / impressions : 0, position: impressions ? weighted / impressions : 0, days: rows.length };
+  };
+  return { cur: tot(daily), prev: tot(prevDaily), daily: byDate(daily), queries: top(queries, 'clicks', 25), opportunities: top(queries.filter((q) => n(q.position) > 3 && n(q.position) <= 20), 'impressions', 15), pages: top(pages, 'clicks', 15), countries: top(countries, 'clicks', 10) };
+}
+
+async function loadAds(c, r) {
+  const T = ['spend', 'clicks', 'impressions', 'conversions'];
+  const [cur, prev, daily, campaigns] = await Promise.all([
+    windsor('google_ads', c.google_ads, T, r.cur),
+    windsor('google_ads', c.google_ads, T, r.prev),
+    windsor('google_ads', c.google_ads, ['date', 'spend'], r.cur),
+    windsor('google_ads', c.google_ads, ['campaign', ...T, 'account_currency_code'], r.cur),
+  ]);
+  const tot = (rows) => { const t = first(rows); return { spend: n(t.spend), clicks: n(t.clicks), impressions: n(t.impressions), conversions: n(t.conversions) }; };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency_code || '' };
+}
+
+async function loadMeta(c, r) {
+  const T = ['spend', 'impressions', 'reach', 'link_clicks', 'actions_lead'];
+  const [cur, prev, daily, campaigns] = await Promise.all([
+    windsor('facebook', c.facebook, T, r.cur),
+    windsor('facebook', c.facebook, T, r.prev),
+    windsor('facebook', c.facebook, ['date', 'spend'], r.cur),
+    windsor('facebook', c.facebook, ['campaign', ...T, 'account_currency'], r.cur),
+  ]);
+  const tot = (rows) => { const t = first(rows); return { spend: n(t.spend), impressions: n(t.impressions), reach: n(t.reach), linkClicks: n(t.link_clicks), leads: n(t.actions_lead) }; };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency || '' };
+}
+
+const LOADERS = { ga4: loadGa4, gsc: loadGsc, ads: loadAds, meta: loadMeta };
+// A failure in one source must not take the page down.
+async function safe(name, c, r) {
+  try { return { ok: true, data: await LOADERS[name](c, r) }; } catch (e) { console.error(`[${name}] ${e.message}`); return { ok: false, error: e.message }; }
+}
+
+// ---------- rendering ----------
+
+const dec = (v, d = 1) => n(v).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d });
+const pct = (v, d = 1) => `${dec(n(v) * 100, d)}%`;
+const money = (v, cur) => `${cur ? `${esc(cur)} ` : ''}${dec(v, 2)}`;
+const ratio = (a, b) => (n(b) ? n(a) / n(b) : 0);
+
+function delta(cur, prev, { lowerIsBetter = false, points = false } = {}) {
+  if (!n(prev)) return '<p class="delta">No earlier data to compare</p>';
+  const diff = n(cur) - n(prev);
+  if (Math.abs(diff) < 1e-9) return '<p class="delta"><b>No change</b> vs previous period</p>';
+  const arrow = diff > 0 ? '▲' : '▼';
+  const size = points ? `${dec(Math.abs(diff))}` : `${dec(Math.abs(diff / n(prev)) * 100)}%`;
+  const word = lowerIsBetter ? (diff < 0 ? 'better' : 'worse') : '';
+  return `<p class="delta"><b>${arrow} ${size}</b>${word ? ` ${word}` : ''} vs previous period</p>`;
+}
+const tile = (label, value, d = '') => `<div class="card"><p class="label">${esc(label)}</p><div class="big">${value}</div>${d}</div>`;
+
+function chart(rows, key, label, fmt = num) {
+  if (rows.length < 2) return '<p class="empty">Not enough days to draw a chart.</p>';
+  const W = 720, H = 200, L = 8, R = 8, T = 22, B = 24;
+  const vals = rows.map((r) => n(r[key]));
+  const max = Math.max(...vals, 1);
+  const x = (i) => L + (i * (W - L - R)) / (rows.length - 1);
+  const y = (v) => T + (1 - v / max) * (H - T - B);
+  const pts = vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} per day, highest ${esc(fmt(max))}">
+    <line class="grid" x1="${L}" x2="${W - R}" y1="${y(max)}" y2="${y(max)}"/><line class="grid" x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}"/>
+    <polygon class="area" points="${L},${H - B} ${pts.join(' ')} ${W - R},${H - B}"/>
+    <polyline class="line" points="${pts.join(' ')}"/>
+    <text x="${L}" y="14">Highest day: ${esc(fmt(max))}</text>
+    <text x="${L}" y="${H - 6}">${esc(fmtDay(rows[0].date))}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(fmtDay(rows[rows.length - 1].date))}</text></svg>`;
+}
+
+function table(head, rows, empty = 'Nothing in this period.') {
+  if (!rows.length) return `<p class="empty">${esc(empty)}</p>`;
+  return `<div class="scroll"><table><thead><tr>${head.map(([h, right]) => `<th${right ? ' class="r"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((cells) => `<tr>${cells.map((cell, i) => `<td class="${head[i][1] ? 'r' : 'page'}">${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
+
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads']];
+function shell(path, days, client, title, lede, body) {
+  const r = ranges(days);
+  return page(`${title} · ${client.name}`, `<div class="wrap">
+    <div class="brand">${logo}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div>
+    <div class="top"><div><h1>${esc(title)}</h1><p class="lede">${esc(client.name)} · ${esc(fmtDay(r.cur[0]))} to ${esc(fmtDay(r.cur[1]))}, compared with the ${days} days before. ${lede}</p></div>
+      <div class="tools">${PERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="${path}?days=${p}"${p === days ? ' aria-current="true"' : ''}>${p} days</a>`).join('')}</div></div>
+    <nav class="nav" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+    ${body}</div>`);
+}
+
+function ga4Tiles(d) {
+  return `<div class="tiles">${tile('Sessions', num(d.cur.sessions), delta(d.cur.sessions, d.prev.sessions))}${tile('Users', num(d.cur.users), delta(d.cur.users, d.prev.users))}${tile('Engagement rate', pct(ratio(d.cur.engaged, d.cur.sessions)), delta(ratio(d.cur.engaged, d.cur.sessions) * 100, ratio(d.prev.engaged, d.prev.sessions) * 100, { points: true }))}${tile('Page views', num(d.cur.views), delta(d.cur.views, d.prev.views))}${tile('Key events', num(d.cur.keyEvents), delta(d.cur.keyEvents, d.prev.keyEvents))}</div>`;
+}
+function gscTiles(d) {
+  return `<div class="tiles">${tile('Clicks', num(d.cur.clicks), delta(d.cur.clicks, d.prev.clicks))}${tile('Impressions', num(d.cur.impressions), delta(d.cur.impressions, d.prev.impressions))}${tile('Click-through rate', pct(d.cur.ctr, 2), delta(d.cur.ctr * 100, d.prev.ctr * 100, { points: true }))}${tile('Average position', dec(d.cur.position), delta(d.cur.position, d.prev.position, { lowerIsBetter: true, points: true }))}</div>`;
+}
+function adsTiles(d) {
+  const cpl = (t) => ratio(t.spend, t.conversions);
+  return `<div class="tiles">${tile('Spend', money(d.cur.spend, d.currency), delta(d.cur.spend, d.prev.spend))}${tile('Clicks', num(d.cur.clicks), delta(d.cur.clicks, d.prev.clicks))}${tile('Cost per click', money(ratio(d.cur.spend, d.cur.clicks), d.currency), delta(ratio(d.cur.spend, d.cur.clicks), ratio(d.prev.spend, d.prev.clicks), { lowerIsBetter: true }))}${tile('Conversions', dec(d.cur.conversions, 0), delta(d.cur.conversions, d.prev.conversions))}${tile('Cost per conversion', d.cur.conversions ? money(cpl(d.cur), d.currency) : '—', d.cur.conversions ? delta(cpl(d.cur), cpl(d.prev), { lowerIsBetter: true }) : '')}</div>`;
+}
+function metaTiles(d) {
+  const cpl = (t) => ratio(t.spend, t.leads);
+  return `<div class="tiles">${tile('Spend', money(d.cur.spend, d.currency), delta(d.cur.spend, d.prev.spend))}${tile('Reach', num(d.cur.reach), delta(d.cur.reach, d.prev.reach))}${tile('Link clicks', num(d.cur.linkClicks), delta(d.cur.linkClicks, d.prev.linkClicks))}${tile('Leads', num(d.cur.leads), delta(d.cur.leads, d.prev.leads))}${tile('Cost per lead', d.cur.leads ? money(cpl(d.cur), d.currency) : '—', d.cur.leads ? delta(cpl(d.cur), cpl(d.prev), { lowerIsBetter: true }) : '')}</div>`;
+}
+
+function overviewPage(days, client, res) {
+  const block = (title, href, r, tiles) => (r.ok ? `<section><div class="src"><h2>${esc(title)}</h2><a href="${href}?days=${days}">Full report</a></div>${tiles(r.data)}</section>` : failed(title, r));
+  const body = `${block('Website (GA4)', '/ga4', res.ga4, ga4Tiles)}
+    ${res.ga4.ok ? `<div class="card"><h2>Sessions per day</h2>${chart(res.ga4.data.daily, 'sessions', 'Sessions')}</div>` : ''}
+    ${block('Organic search (Search Console)', '/search-console', res.gsc, gscTiles)}
+    ${block('Google Ads', '/google-ads', res.ads, adsTiles)}
+    ${block('Meta Ads', '/meta-ads', res.meta, metaTiles)}`;
+  return shell('/', days, client, 'Marketing overview', '', body);
+}
+
+function ga4Page(days, client, r) {
+  if (!r.ok) return shell('/ga4', days, client, 'Website (GA4)', '', failed('GA4', r));
+  const d = r.data;
+  const body = `${ga4Tiles(d)}
+    <div class="card"><h2>Sessions per day</h2>${chart(d.daily, 'sessions', 'Sessions')}</div>
+    <div class="card"><h2>Channels</h2><p class="note">Where sessions came from. Key events are the actions marked as important in GA4.</p>${table([['Channel'], ['Sessions', 1], ['Engagement rate', 1], ['Key events', 1]], d.channels.map((c) => [esc(c.session_default_channel_group || '(not set)'), num(c.sessions), pct(ratio(c.engaged_sessions, c.sessions)), num(c.conversions)]))}</div>
+    <div class="two"><div class="card"><h2>Most viewed pages</h2>${table([['Page'], ['Views', 1]], d.pages.map((p) => [esc(p.page_path), num(p.screen_page_views)]))}</div>
+    <div class="card"><h2>Landing pages</h2><p class="note">The first page of each session.</p>${table([['Page'], ['Sessions', 1], ['Engagement', 1], ['Key events', 1]], d.landing.map((p) => [esc(p.landing_page || '(not set)'), num(p.sessions), pct(ratio(p.engaged_sessions, p.sessions)), num(p.conversions)]))}</div></div>`;
+  return shell('/ga4', days, client, 'Website (GA4)', '', body);
+}
+
+function gscPage(days, client, r) {
+  const lede = 'Search Console data arrives two to three days late, so the latest days can be missing.';
+  if (!r.ok) return shell('/search-console', days, client, 'Organic search', lede, failed('Search Console', r));
+  const d = r.data;
+  const qRow = (q) => [esc(q.query), num(q.clicks), num(q.impressions), pct(q.ctr, 2), dec(q.position)];
+  const body = `${gscTiles(d)}
+    <div class="card"><h2>Clicks per day</h2>${chart(d.daily, 'clicks', 'Clicks')}</div>
+    <div class="card"><h2>Top searches</h2>${table([['Search'], ['Clicks', 1], ['Impressions', 1], ['CTR', 1], ['Position', 1]], d.queries.map(qRow))}</div>
+    <div class="card"><h2>Closest to page one wins</h2><p class="note">Searches where the site already ranks between positions 4 and 20, ordered by how often they are shown. Small ranking gains here bring the most extra clicks.</p>${table([['Search'], ['Clicks', 1], ['Impressions', 1], ['CTR', 1], ['Position', 1]], d.opportunities.map(qRow))}</div>
+    <div class="two"><div class="card"><h2>Top pages</h2>${table([['Page'], ['Clicks', 1], ['Impressions', 1], ['Position', 1]], d.pages.map((p) => [esc(String(p.page || '').replace(/^https?:\/\/[^/]+/, '') || '/'), num(p.clicks), num(p.impressions), dec(p.position)]))}</div>
+    <div class="card"><h2>Countries</h2>${table([['Country'], ['Clicks', 1], ['Impressions', 1]], d.countries.map((c) => [esc(String(c.country || '').toUpperCase()), num(c.clicks), num(c.impressions)]))}</div></div>`;
+  return shell('/search-console', days, client, 'Organic search', lede, body);
+}
+
+function adsPage(days, client, r) {
+  if (!r.ok) return shell('/google-ads', days, client, 'Google Ads', '', failed('Google Ads', r));
+  const d = r.data;
+  const body = `${adsTiles(d)}
+    <div class="card"><h2>Spend per day</h2>${chart(d.daily, 'spend', 'Spend', (v) => `${d.currency} ${dec(v, 2)}`)}</div>
+    <div class="card"><h2>Campaigns</h2>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Clicks', 1], ['CTR', 1], ['Cost per click', 1], ['Conversions', 1], ['Cost per conversion', 1]], d.campaigns.map((c) => [esc(c.campaign), money(c.spend, d.currency), num(c.impressions), num(c.clicks), pct(ratio(c.clicks, c.impressions), 2), n(c.clicks) ? money(ratio(c.spend, c.clicks), d.currency) : '—', dec(c.conversions, 0), n(c.conversions) ? money(ratio(c.spend, c.conversions), d.currency) : '—']), 'No campaigns ran in this period.')}</div>`;
+  return shell('/google-ads', days, client, 'Google Ads', '', body);
+}
+
+function metaPage(days, client, r) {
+  if (!r.ok) return shell('/meta-ads', days, client, 'Meta Ads', '', failed('Meta Ads', r));
+  const d = r.data;
+  const body = `${metaTiles(d)}
+    <div class="card"><h2>Spend per day</h2>${chart(d.daily, 'spend', 'Spend', (v) => `${d.currency} ${dec(v, 2)}`)}</div>
+    <div class="card"><h2>Campaigns</h2><p class="note">Reach counts people, so campaign reach adds up to more than the total: one person can see several campaigns.</p>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Reach', 1], ['Link clicks', 1], ['Cost per link click', 1], ['Leads', 1], ['Cost per lead', 1]], d.campaigns.map((c) => [esc(c.campaign), money(c.spend, d.currency), num(c.impressions), num(c.reach), num(c.link_clicks), n(c.link_clicks) ? money(ratio(c.spend, c.link_clicks), d.currency) : '—', num(c.actions_lead), n(c.actions_lead) ? money(ratio(c.spend, c.actions_lead), d.currency) : '—']), 'No campaigns ran in this period.')}</div>`;
+  return shell('/meta-ads', days, client, 'Meta Ads', '', body);
+}
+
+// ---------- server ----------
+
+const ROUTES = { '/ga4': ['ga4', ga4Page], '/search-console': ['gsc', gscPage], '/google-ads': ['ads', adsPage], '/meta-ads': ['meta', metaPage] };
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x');
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    if (url.pathname === '/healthz') return send(res, 200, 'ok', { 'content-type': 'text/plain' });
+    const missing = [!PASSWORD && 'DASHBOARD_PASSWORD', !WINDSOR_KEY && 'WINDSOR_API_KEY'].filter(Boolean);
+    if (missing.length) return send(res, 503, setupPage(missing));
+
+    if (url.pathname === '/login' && req.method === 'GET') return send(res, 200, loginPage(''));
+    if (url.pathname === '/login' && req.method === 'POST') {
+      if (tooManyAttempts(ip)) return send(res, 429, loginPage('Too many attempts. Try again in 15 minutes.'));
+      const form = new URLSearchParams(await readBody(req));
+      if (!safeEqual(form.get('password') || '', PASSWORD)) {
+        noteAttempt(ip);
+        return send(res, 401, loginPage('That password is not right.'));
+      }
+      return redirect(res, '/', { 'set-cookie': `rv_session=${makeSession()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${secure}` });
+    }
+    if (url.pathname === '/logout' && req.method === 'POST') {
+      return redirect(res, '/login', { 'set-cookie': `rv_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` });
+    }
+    if (!validSession(req.headers.cookie)) return redirect(res, '/login');
+    if (req.method !== 'GET') return send(res, 405, page('Not allowed', '<div class="wrap"><p>Not allowed.</p></div>'));
+
+    const days = PERIODS.includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 28;
+    const client = CLIENTS.prezlab;
+    const r = ranges(days);
+    if (url.pathname === '/') {
+      const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
+      return send(res, 200, overviewPage(days, client, { ga4, gsc, ads, meta }));
+    }
+    const route = ROUTES[url.pathname];
+    if (route) return send(res, 200, route[1](days, client, await safe(route[0], client, r)));
+    return send(res, 404, page('Not found', '<div class="wrap"><div class="card"><h1>Not found</h1><p class="lede"><a href="/">Back to the overview</a></p></div></div>'));
+  } catch (e) {
+    console.error(e && e.message);
+    return send(res, 500, page('Something went wrong', '<div class="wrap"><div class="card"><h1>Something went wrong</h1><p class="lede">Please try again in a minute.</p></div></div>'));
+  }
+});
+server.listen(PORT, () => console.log(`Marketing reports listening on ${PORT}`));

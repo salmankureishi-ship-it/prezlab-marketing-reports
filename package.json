@@ -1,0 +1,9 @@
+{
+  "name": "prezlab-marketing-reports",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Marketing reporting dashboard: GA4, Search Console, Google Ads and Meta Ads via Windsor.ai",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" }
+}
