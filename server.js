@@ -4,6 +4,7 @@
 // Environment variables:
 //   DASHBOARD_PASSWORD  the password for signing in (set this in Render, never in code)
 //   WINDSOR_API_KEY     Windsor.ai API key used to read GA4, Search Console, Google Ads and Meta Ads
+//   REPORT_URL, REPORT_KEY  the website visitor (company identification) data, shared with the visitor dashboard
 //   SEO_URL, SEO_KEY    where the monthly keyword ranking and ChatGPT prompt results are stored
 //   SESSION_SECRET      optional; if unset, sessions reset whenever the app restarts
 //   WINDSOR_BASE        optional; only for local testing against a mock
@@ -17,6 +18,9 @@ const path = require('node:path');
 const PORT = Number(process.env.PORT || 3000);
 const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const WINDSOR_KEY = process.env.WINDSOR_API_KEY || '';
+const REPORT_URL = process.env.REPORT_URL || '';
+const REPORT_KEY = process.env.REPORT_KEY || '';
+const VPERIODS = [7, 30, 90];
 const SEO_URL = process.env.SEO_URL || '';
 const SEO_KEY = process.env.SEO_KEY || '';
 const WINDSOR_BASE = process.env.WINDSOR_BASE || 'https://connectors.windsor.ai';
@@ -565,7 +569,7 @@ function table(head, rows, empty = 'Nothing in this period.') {
 }
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
-const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads']];
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors']];
 const toggle = (id, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" data-toggle="${id}"${extra}><span class="switch-track" aria-hidden="true"><span class="switch-water"></span><span class="switch-bubble"></span></span><span>${esc(label)}</span></label>`;
 const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 const brandHtml = `<div class="brand">${logo}<div class="tools">${toggle('calm', 'Calm mode')}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div></div>`;
@@ -1048,6 +1052,265 @@ function competitorAdsPage(days, client, res) {
   return shell('/competitor-ads', days, client, title, lede, body, true);
 }
 
+// ---------- website visitors by company (same data as the separate visitor dashboard) ----------
+
+const KIND = {
+  business: 'Company', education: 'Education', government: 'Government',
+  isp: 'Internet provider', hosting: 'Hosting, cloud or VPN', unknown: 'Unknown',
+};
+const IDENTIFIED = ['business', 'education', 'government'];
+
+function fmtWhen(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dubai' });
+}
+function fmtTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Dubai' });
+}
+function fmtDur(seconds) {
+  if (seconds === null || seconds === undefined || seconds === '') return '—';
+  const s = Math.round(Number(seconds));
+  if (!Number.isFinite(s)) return '—';
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+}
+const siteName = (x) => (x === '*' ? 'Test site' : x);
+const fmtPct = (v) => (v === null || v === undefined || v === '' ? '—' : `${Math.round(Number(v))}%`);
+const place = (city, country) => [city, country].filter(Boolean).join(', ') || '—';
+
+function barList(rows, label, key, highlight) {
+  const max = Math.max(1, ...rows.map((r) => Number(r[key]) || 0));
+  return `<div class="bars">${rows.map((r) => `<div class="bar"><span>${esc(label(r))}</span>
+    <div class="track"><div class="fill${highlight && highlight(r) ? ' id' : ''}" style="width:${(100 * (Number(r[key]) || 0) / max).toFixed(1)}%"></div></div>
+    <span class="r">${num(r[key])}</span></div>`).join('')}</div>`;
+}
+
+const ACTION = {
+  form_submit: 'Form submitted', cta_click: 'Contact or quote button', phone_click: 'Phone link',
+  email_click: 'Email link', whatsapp_click: 'WhatsApp link', download: 'File download',
+};
+function scoreTag(score) {
+  const n = Math.round(Number(score) || 0);
+  const level = n >= 60 ? 'hot' : n >= 30 ? 'warm' : 'cold';
+  return `<span class="score ${level}">${level === 'hot' ? 'Hot' : level === 'warm' ? 'Warm' : 'Cold'} ${n}</span>`;
+}
+const orgLink = (c, days) => `/visitors/org?name=${encodeURIComponent(c.company)}&site=${encodeURIComponent(c.site)}&days=${days}`;
+
+function dashboardPage(report, recent, days, error) {
+  const r = report || {};
+  const s = r.summary || {};
+  const companies = r.companies || [];
+  const pages = r.pages || [];
+  const topPages = r.top_pages || [];
+  const channels = r.channels || [];
+  const campaigns = r.campaigns || [];
+  const devices = r.devices || [];
+  const actions = r.actions || [];
+  const countries = r.countries || [];
+  const cities = r.cities || [];
+  const industries = r.industries || [];
+  const types = r.types || [];
+
+  const period = VPERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="/visitors?days=${p}">${p} days</a>`).join('');
+
+  const lede = error ? ''
+    : Number(s.companies) > 0
+      ? `<p class="lede"><b>${num(s.companies)}</b> organisations identified among <b>${num(s.visitors)}</b> visitors in the last ${days} days, a match rate of <b>${num(s.match_pct)}%</b>. <b>${num(s.hot)}</b> are hot leads.</p>`
+      : `<p class="lede">No organisations identified yet among <b>${num(s.visitors)}</b> visitors in the last ${days} days. Most traffic comes from home broadband, mobile networks and hosting, which can't be tied to a company.</p>`;
+
+  const timed = Number(s.timed_views) || 0;
+  const tiles = error ? '' : `<section class="tiles">
+    <div class="card"><p class="label">Organisations identified</p><div class="big">${num(s.companies)}</div><p class="sub">Last ${days} days</p></div>
+    <div class="card"><p class="label">Hot leads</p><div class="big">${num(s.hot)}</div><p class="sub">Score of 60 or more</p></div>
+    <div class="card"><p class="label">Visitors</p><div class="big">${num(s.visitors)}</div><p class="sub">${num(s.returning_visitors)} returning</p></div>
+    <div class="card"><p class="label">Visits</p><div class="big">${num(s.sessions)}</div><p class="sub">${num(s.page_views)} page views</p></div>
+    <div class="card"><p class="label">Average time on page</p><div class="big">${fmtDur(s.avg_seconds)}</div><p class="sub">${timed ? `From ${num(timed)} timed page views` : 'No timed page views yet'}</p></div>
+    <div class="card"><p class="label">Key actions</p><div class="big">${num(s.actions)}</div><p class="sub">Clicks, downloads and forms</p></div>
+  </section>`;
+
+  const companyRows = companies.map((c) => `<tr>
+    <td class="name"><a href="${orgLink(c, days)}">${esc(c.company)}</a>${Number(c.days_seen) > 1 ? '<span class="tag">Returning</span>' : ''}${c.id_via === 'form' ? '<span class="tag alt">Via form</span>' : ''}</td>
+    <td>${scoreTag(c.score)}</td>
+    <td>${esc(c.industry || KIND[c.kind] || '—')}</td><td>${esc(place(c.city, c.country))}</td>
+    <td>${esc(c.channel || '—')}</td>
+    <td class="r">${num(c.sessions)}</td><td class="r">${num(c.page_views)}</td>
+    <td class="r">${Number(c.total_seconds) > 0 ? fmtDur(c.total_seconds) : '—'}</td><td class="r">${num(c.actions)}</td>
+    <td class="when">${esc(fmtWhen(c.last_seen))}</td></tr>`).join('');
+
+  const pageRows = pages.map((p) => `<tr>
+    <td class="name"><a href="${orgLink(p, days)}">${esc(p.company)}</a></td><td class="page">${esc(p.page)}</td>
+    <td class="r">${fmtDur(p.seconds)}</td><td class="r">${fmtPct(p.scroll)}</td><td class="when">${esc(fmtWhen(p.seen))}</td></tr>`).join('');
+
+  const topRows = topPages.map((p) => `<tr>
+    <td class="page">${esc(p.page)}</td><td class="r">${num(p.views)}</td><td class="r">${num(p.visitors)}</td>
+    <td class="r">${fmtDur(p.avg_seconds)}</td><td class="r">${fmtPct(p.avg_scroll)}</td></tr>`).join('');
+
+  const recentRows = (recent || []).map((v) => `<tr>
+    <td class="when">${esc(fmtWhen(v.started))}</td>
+    <td class="name">${v.company ? `<a href="${orgLink(v, days)}">${esc(v.company)}</a>` : `<span class="dim">Unidentified · ${esc(KIND[v.kind] || v.kind || 'Unknown')}</span>`}</td>
+    <td class="page">${esc(v.entry_page)}</td><td>${esc(v.channel || '—')}</td>
+    <td class="r">${num(v.views)}</td><td class="r">${Number(v.seconds) > 0 ? fmtDur(v.seconds) : '—'}</td><td class="r">${num(v.actions)}</td>
+    <td>${esc(place(v.city, v.country))}</td>
+    <td><a href="${visitorLink(v.visitor, v.site, days)}">Journey</a></td></tr>`).join('');
+
+  const campaignRows = campaigns.map((c) => `<tr>
+    <td class="page">${esc(c.campaign)}</td><td>${esc(c.source || '—')}</td><td>${esc(c.channel || '—')}</td>
+    <td class="r">${num(c.sessions)}</td><td class="r">${num(c.identified)}</td></tr>`).join('');
+
+  const body = error ? `<section class="card"><p class="error" role="alert">The data couldn't be loaded: ${esc(error)}</p></section>` : `
+    ${tiles}
+    <section class="card"><h2>Organisations that visited</h2>
+      <p class="note">Ranked by lead score, which adds up pages viewed, service and contact pages, time on site, return visits and key actions. Open a name for its full timeline. Names come from internet registry records or a work email domain given on a form, and industry is a guess from the name, so both may need correcting.</p>
+      ${companies.length ? `<div class="scroll"><table><thead><tr><th>Organisation</th><th>Score</th><th>Industry</th><th>Location</th><th>Source</th><th class="r">Visits</th><th class="r">Views</th><th class="r">Time on site</th><th class="r">Actions</th><th>Last seen</th></tr></thead><tbody>${companyRows}</tbody></table></div>`
+        : '<p class="empty">No organisations yet. They appear here once someone visits from an office network or submits a form with a work email.</p>'}
+    </section>
+    <section class="card"><h2>Recent visits</h2>
+      <p class="note">The latest 50 visits from everyone, identified or not. Open Journey to see the pages, time and actions for that visitor.</p>
+      ${recentRows ? `<div class="scroll"><table><thead><tr><th>Started</th><th>Who</th><th>Entry page</th><th>Source</th><th class="r">Pages</th><th class="r">Time</th><th class="r">Actions</th><th>Location</th><th></th></tr></thead><tbody>${recentRows}</tbody></table></div>`
+        : '<p class="empty">No visits yet.</p>'}
+    </section>
+    <section class="card"><h2>What they looked at</h2>
+      <p class="note">The latest 100 page views from identified organisations, with active time on the page and how far down they scrolled. Times are Dubai time.</p>
+      ${pages.length ? `<div class="scroll"><table><thead><tr><th>Organisation</th><th>Page</th><th class="r">Time</th><th class="r">Scrolled</th><th>When</th></tr></thead><tbody>${pageRows}</tbody></table></div>`
+        : '<p class="empty">No page views from identified organisations yet.</p>'}
+    </section>
+    <div class="two">
+      <section class="card"><h2>Traffic sources</h2><p class="note">Visits by where they came from, all traffic. Visits logged before source tracking count as Direct.</p>
+        ${channels.length ? barList(channels, (x) => x.channel, 'sessions', () => true) : '<p class="empty">No visits yet.</p>'}</section>
+      <section class="card"><h2>Key actions</h2><p class="note">Clicks on contact and quote buttons, phone, email and WhatsApp links, downloads and form submissions.</p>
+        ${actions.length ? barList(actions, (x) => ACTION[x.name] || x.name, 'count', () => true) : '<p class="empty">No actions recorded yet.</p>'}</section>
+    </div>
+    <section class="card"><h2>Campaigns</h2>
+      <p class="note">Visits that arrived with a campaign tag in the link, and how many came from an identified organisation.</p>
+      ${campaigns.length ? `<div class="scroll"><table><thead><tr><th>Campaign</th><th>Source</th><th>Channel</th><th class="r">Visits</th><th class="r">Identified</th></tr></thead><tbody>${campaignRows}</tbody></table></div>`
+        : '<p class="empty">No tagged campaign visits yet.</p>'}
+    </section>
+    <section class="card"><h2>Top pages</h2>
+      <p class="note">The 20 most viewed pages across all visitors, identified or not.</p>
+      ${topPages.length ? `<div class="scroll"><table><thead><tr><th>Page</th><th class="r">Views</th><th class="r">Visitors</th><th class="r">Avg time</th><th class="r">Avg scrolled</th></tr></thead><tbody>${topRows}</tbody></table></div>`
+        : '<p class="empty">No page views tracked yet.</p>'}
+    </section>
+    <div class="two">
+      <section class="card"><h2>Countries</h2><p class="note">Visitors by country, all traffic.</p>
+        ${countries.length ? barList(countries, (x) => x.country, 'visitors', () => true) : '<p class="empty">No visitors yet.</p>'}</section>
+      <section class="card"><h2>Cities</h2><p class="note">Visitors by city, all traffic. City is approximate.</p>
+        ${cities.length ? barList(cities, (x) => place(x.city, x.country), 'visitors', () => true) : '<p class="empty">No visitors yet.</p>'}</section>
+    </div>
+    <div class="two">
+      <section class="card"><h2>Industries</h2><p class="note">Identified organisations by industry.</p>
+        ${industries.length ? barList(industries, (x) => x.industry, 'companies', () => true) : '<p class="empty">No organisations identified yet.</p>'}</section>
+      <section class="card"><h2>Devices</h2><p class="note">Visitors by device, all traffic.</p>
+        ${devices.length ? barList(devices, (x) => x.device, 'visitors', () => true) : '<p class="empty">No visitors yet.</p>'}</section>
+    </div>
+    <section class="card"><h2>Where all visits come from</h2><p class="note">Page views by kind of network. Only the highlighted kinds count as identified.</p>
+      ${types.length ? barList(types, (x) => KIND[x.kind] || x.kind, 'views', (x) => IDENTIFIED.includes(x.kind)) : '<p class="empty">No visits tracked yet.</p>'}</section>`;
+
+  return page('Website visitors by company', `<div class="wrap">
+    ${brandHtml}
+    ${navHtml('/visitors', days === 30 ? 28 : days)}
+    <div class="top">
+      <div><h1>Website visitors by company</h1>${lede}</div>
+      <div class="tools periods">${period}</div>
+    </div>${body}</div>`);
+}
+
+function orgPage(detail, listed, journeys, days, error) {
+  const d = detail || {};
+  const s = d.summary || {};
+  const events = d.events || [];
+  const back = `<a class="pill" href="/visitors?days=${days}">Back to all organisations</a>`;
+
+  if (error || !s.page_views) {
+    return page('Organisation', `<div class="wrap">${brandHtml}
+    ${navHtml('/visitors', days === 30 ? 28 : days)}<div class="top"><div><h1>Organisation</h1></div><div class="tools">${back}</div></div>
+      <section class="card"><p class="${error ? 'error' : 'empty'}">${error ? `The data couldn't be loaded: ${esc(error)}` : `No visits from this organisation in the last ${days} days.`}</p></section></div>`);
+  }
+
+  const tags = `${listed ? scoreTag(listed.score) : ''}${Number(s.days_seen) > 1 ? '<span class="tag">Returning</span>' : ''}${s.id_via === 'form' ? '<span class="tag alt">Via form</span>' : ''}`;
+  const facts = [s.industry || KIND[s.kind], place(s.city, s.country), siteName(d.site)].filter((x) => x && x !== '—').map(esc).join(' · ');
+
+  const eventRows = events.map((e) => `<tr>
+    <td class="when">${esc(fmtWhen(e.at))}</td><td class="name">${esc(ACTION[e.name] || e.name)}</td>
+    <td class="page">${esc(e.value || '—')}</td><td class="page">${esc(e.page || '—')}</td></tr>`).join('');
+
+  return page(d.company || 'Organisation', `<div class="wrap">
+    ${brandHtml}
+    ${navHtml('/visitors', days === 30 ? 28 : days)}
+    <div class="top">
+      <div><h1>${esc(d.company)}</h1><p class="lede">${tags} ${facts}</p></div>
+      <div class="tools">${back}</div>
+    </div>
+    <section class="tiles">
+      <div class="card"><p class="label">Visits</p><div class="big">${num(s.sessions)}</div><p class="sub">On ${num(s.days_seen)} ${Number(s.days_seen) === 1 ? 'day' : 'days'}</p></div>
+      <div class="card"><p class="label">Page views</p><div class="big">${num(s.page_views)}</div><p class="sub">${num(s.pages)} different pages</p></div>
+      <div class="card"><p class="label">Visitors</p><div class="big">${num(s.visitors)}</div><p class="sub">Distinct network addresses</p></div>
+      <div class="card"><p class="label">Time on site</p><div class="big">${Number(s.total_seconds) > 0 ? fmtDur(s.total_seconds) : '—'}</div><p class="sub">Active time, all visits</p></div>
+      <div class="card"><p class="label">Key actions</p><div class="big">${num(events.length)}</div><p class="sub">Clicks, downloads and forms</p></div>
+      <div class="card"><p class="label">Last seen</p><div class="big small">${esc(fmtWhen(s.last_seen))}</div><p class="sub">First seen ${esc(fmtWhen(s.first_seen))}</p></div>
+    </section>
+    <section class="card"><h2>Key actions</h2>
+      <p class="note">What this organisation clicked, downloaded or submitted.</p>
+      ${events.length ? `<div class="scroll"><table><thead><tr><th>When</th><th>Action</th><th>Detail</th><th>On page</th></tr></thead><tbody>${eventRows}</tbody></table></div>` : '<p class="empty">No key actions yet.</p>'}
+    </section>
+    <div class="top"><div><h2>Visitor journeys</h2><p class="note">Each visitor from this organisation, visit by visit, with pages in the order they were viewed and what was done on each. Times are Dubai time.</p></div></div>
+    ${journeysHtml((journeys && journeys.visitors) || [], d.site, days, true)}</div>`);
+}
+
+const visitorLink = (id, site, days) => `/visitors/visitor?id=${encodeURIComponent(id)}&site=${encodeURIComponent(site)}&days=${days}`;
+const letter = (i) => (i < 26 ? String.fromCharCode(65 + i) : `${i + 1}`);
+
+// Visitor -> visits -> pages in order, with the actions taken on each page
+function journeysHtml(visitors, site, days, linkVisitors) {
+  if (!visitors.length) return '<p class="empty">No visits in this period.</p>';
+  return visitors.map((v, i) => {
+    const title = `Visitor ${letter(i)}`;
+    const facts = [v.device, place(v.city, v.country), `${num(v.visits)} ${Number(v.visits) === 1 ? 'visit' : 'visits'}`, `${num(v.views)} ${Number(v.views) === 1 ? 'page view' : 'page views'}`, Number(v.seconds) > 0 ? `${fmtDur(v.seconds)} on site` : null]
+      .filter((x) => x && x !== '—').map(esc).join(' · ');
+    const sessions = (v.sessions || []).map((se) => {
+      const src = [se.channel, se.campaign].filter(Boolean).join(' · ');
+      const head = [fmtWhen(se.started), src, `${num(se.views)} ${Number(se.views) === 1 ? 'page' : 'pages'}`, Number(se.seconds) > 0 ? fmtDur(se.seconds) : null]
+        .filter(Boolean).map(esc).join(' · ');
+      const steps = (se.steps || []).map((st, n) => {
+        const acts = (st.actions || []).map((a) => `<span class="act">${esc(ACTION[a.name] || a.name)}${a.value ? `: ${esc(a.value)}` : ''}</span>`).join('');
+        return `<li><span class="n">${n + 1}</span><span class="when">${esc(fmtTime(st.seen))}</span>
+          <span class="page">${esc(st.page)}${acts ? `<span class="acts">${acts}</span>` : ''}</span>
+          <span class="r">${fmtDur(st.seconds)}</span><span class="r dim">${fmtPct(st.scroll)}</span></li>`;
+      }).join('');
+      return `<div class="visit"><p class="visit-head">${head}</p>
+        <ol class="steps"><li class="steps-head"><span></span><span>Time</span><span>Page and actions</span><span class="r">Time on page</span><span class="r">Scrolled</span></li>${steps}</ol></div>`;
+    }).join('');
+    return `<section class="card"><h2>${linkVisitors ? `<a href="${visitorLink(v.visitor, site, days)}">${title}</a>` : title}</h2>
+      <p class="note">${facts}</p>${sessions}</section>`;
+  }).join('');
+}
+
+function visitorPage(journeys, days, error) {
+  const j = journeys || {};
+  const visitors = j.visitors || [];
+  const back = `<a class="pill" href="/visitors?days=${days}">Back to website visitors</a>`;
+  const who = j.company
+    ? `From <a href="${orgLink({ company: j.company, site: j.site }, days)}">${esc(j.company)}</a>`
+    : `Not tied to an organisation${j.kind ? ` (${esc(KIND[j.kind] || j.kind)})` : ''}`;
+  return page('Visitor journey', `<div class="wrap">${brandHtml}
+    ${navHtml('/visitors', days === 30 ? 28 : days)}
+    <div class="top"><div><h1>Visitor journey</h1><p class="lede">${error ? '' : who}. A visitor is recognised by network address, so people sharing one connection appear as one.</p></div><div class="tools">${back}</div></div>
+    ${error ? `<section class="card"><p class="error" role="alert">The data couldn't be loaded: ${esc(error)}</p></section>` : journeysHtml(visitors, j.site, days, false)}</div>`);
+}
+
+async function fetchReport(days, extra) {
+  const url = new URL(REPORT_URL);
+  url.searchParams.set('days', String(days));
+  for (const [k, v] of Object.entries(extra || {})) url.searchParams.set(k, v);
+  const res = await fetch(url, { headers: { 'x-report-key': REPORT_KEY }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`the data service answered ${res.status}`);
+  return res.json();
+}
+
+
 // Small enhancements; every page works without this script
 const APP_JS = `(() => {
   'use strict';
@@ -1209,6 +1472,35 @@ const server = http.createServer(async (req, res) => {
         const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
         return overviewPage(days, client, { ga4, gsc, ads, meta });
       });
+    }
+    if (url.pathname.startsWith('/visitors')) {
+      if (!REPORT_URL || !REPORT_KEY) return send(res, 503, setupPage(['REPORT_URL', 'REPORT_KEY']));
+      const asked = Number(url.searchParams.get('days'));
+      const vdays = VPERIODS.includes(asked) ? asked : asked === 28 ? 30 : 30;
+      const site = (url.searchParams.get('site') || '').slice(0, 200);
+      if (url.pathname === '/visitors') {
+        return streamPage(res, '/visitors', vdays === 30 ? 28 : vdays, `Website visitors · ${client.name}`, async () => {
+          try {
+            const [report, recent] = await Promise.all([fetchReport(vdays), fetchReport(vdays, { view: 'recent' })]);
+            return dashboardPage(report, recent, vdays, null);
+          } catch (e) { console.error(`[visitors] ${e.message}`); return dashboardPage(null, null, vdays, 'the visitor data could not be reached'); }
+        });
+      }
+      if (url.pathname === '/visitors/visitor') {
+        const id = (url.searchParams.get('id') || '').slice(0, 100);
+        if (!/^[a-f0-9]{16,64}$/.test(id) || !site) return redirect(res, '/visitors');
+        try { return send(res, 200, visitorPage(await fetchReport(vdays, { view: 'journeys', visitor: id, site }), vdays, null)); } catch (e) { console.error(`[visitors] ${e.message}`); return send(res, 502, visitorPage(null, vdays, 'the visitor data could not be reached')); }
+      }
+      if (url.pathname === '/visitors/org') {
+        const name = (url.searchParams.get('name') || '').slice(0, 200);
+        if (!name || !site) return redirect(res, '/visitors');
+        try {
+          const [detail, all, journeys] = await Promise.all([fetchReport(vdays, { org: name, site }), fetchReport(vdays), fetchReport(vdays, { view: 'journeys', org: name, site })]);
+          const listed = (all.companies || []).find((c) => c.company === name && c.site === site) || null;
+          return send(res, 200, orgPage(detail, listed, journeys, vdays, null));
+        } catch (e) { console.error(`[visitors] ${e.message}`); return send(res, 502, orgPage(null, null, null, vdays, 'the visitor data could not be reached')); }
+      }
+      return redirect(res, '/visitors');
     }
     if (url.pathname === '/competitor-ads') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
