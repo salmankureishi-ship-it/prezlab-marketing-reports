@@ -28,6 +28,10 @@ const CLIENTS = {
     gsc: 'https://prezlab.com/',
     google_ads: '786-938-9143',
     facebook: '900964514051792',
+    // Facebook Page ID from Windsor's Facebook Leads source. Empty until the page is connected there.
+    facebook_leads: process.env.PREZLAB_LEADS_PAGE_ID || '',
+    // Lead form answers to show, in order: [Windsor field ID, column heading]
+    leadFields: [['full_name', 'Name'], ['first_name', 'First name'], ['last_name', 'Last name'], ['email', 'Email'], ['phone_number', 'Phone'], ['city', 'City']],
   },
 };
 
@@ -214,6 +218,29 @@ const CSS2 = `
 .chart text { fill:var(--muted); font-size:11px; font-family:inherit; }
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
+
+/* Liquid glass: soft colour behind, frosted translucent panels in front */
+body { background:#001a1d; min-height:100vh; }
+body::before { content:""; position:fixed; inset:0; z-index:-1; background:
+  radial-gradient(60vw 50vh at 12% 8%, rgba(182,237,243,.30), transparent 62%),
+  radial-gradient(50vw 55vh at 92% 22%, rgba(0,160,170,.38), transparent 60%),
+  radial-gradient(60vw 60vh at 55% 105%, rgba(90,200,255,.22), transparent 62%),
+  linear-gradient(160deg, #00292d, #001316); }
+.card, .pill, .login input { background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.16); -webkit-backdrop-filter:blur(22px) saturate(160%); backdrop-filter:blur(22px) saturate(160%); box-shadow:inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.04), 0 10px 30px rgba(0,0,0,.22); }
+.card { border-radius:22px; position:relative; overflow:hidden; }
+.card::before { content:""; position:absolute; inset:0; pointer-events:none; border-radius:inherit; background:linear-gradient(135deg, rgba(255,255,255,.14), rgba(255,255,255,0) 38%); }
+.card > * { position:relative; }
+.pill { border-radius:999px; transition:background .15s ease; }
+.pill:hover { background:rgba(255,255,255,.14); }
+.pill.on { background:rgba(182,237,243,.92); border-color:rgba(255,255,255,.6); color:var(--ink); }
+.pill:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.login button { border-radius:999px; }
+.login input { border-radius:12px; }
+.brand { border-bottom-color:rgba(255,255,255,.14); }
+.tag, .act { border-radius:999px; }
+td a[href^="mailto"], td a[href^="tel"] { white-space:nowrap; }
+@media (prefers-reduced-transparency: reduce) { .card, .pill, .login input { -webkit-backdrop-filter:none; backdrop-filter:none; background:#00363B; } }
+@media (prefers-reduced-motion: reduce) { .pill { transition:none; } }
 `;
 
 // ---------- dates ----------
@@ -306,16 +333,27 @@ async function loadAds(c, r) {
   return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency_code || '' };
 }
 
+async function loadLeads(c, r) {
+  if (!c.facebook_leads) return { connected: false, rows: [] };
+  const fields = ['id', 'created_time', 'campaign', 'ad_name', 'form_name', ...c.leadFields.map((f) => f[0])];
+  try {
+    const rows = await windsor('facebook_leads', c.facebook_leads, fields, r.cur);
+    const sorted = [...rows].sort((a, b) => String(b.created_time).localeCompare(String(a.created_time)));
+    return { connected: true, total: sorted.length, rows: sorted.slice(0, 300) };
+  } catch (e) { console.error(`[leads] ${e.message}`); return { connected: true, error: e.message, rows: [] }; }
+}
+
 async function loadMeta(c, r) {
   const T = ['spend', 'impressions', 'reach', 'link_clicks', 'actions_lead'];
-  const [cur, prev, daily, campaigns] = await Promise.all([
+  const [cur, prev, daily, campaigns, leads] = await Promise.all([
     windsor('facebook', c.facebook, T, r.cur),
     windsor('facebook', c.facebook, T, r.prev),
     windsor('facebook', c.facebook, ['date', 'spend'], r.cur),
     windsor('facebook', c.facebook, ['campaign', ...T, 'account_currency'], r.cur),
+    loadLeads(c, r),
   ]);
   const tot = (rows) => { const t = first(rows); return { spend: n(t.spend), impressions: n(t.impressions), reach: n(t.reach), linkClicks: n(t.link_clicks), leads: n(t.actions_lead) }; };
-  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency || '' };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency || '', leads };
 }
 
 const LOADERS = { ga4: loadGa4, gsc: loadGsc, ads: loadAds, meta: loadMeta };
@@ -434,12 +472,37 @@ function adsPage(days, client, r) {
   return shell('/google-ads', days, client, 'Google Ads', '', body);
 }
 
+function fmtStamp(v) {
+  const d = new Date(v);
+  if (!v || Number.isNaN(d.getTime())) return esc(v || '');
+  return esc(d.toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dubai' }));
+}
+function leadCell(id, v) {
+  const t = String(v ?? '').trim();
+  if (!t) return '<span class="dim">—</span>';
+  if (/email/.test(id) && /^[^\s@]+@[^\s@]+$/.test(t)) return `<a href="mailto:${esc(t)}">${esc(t)}</a>`;
+  if (/phone/.test(id)) { const digits = t.replace(/[^\d+]/g, ''); return digits ? `<a href="tel:${esc(digits)}">${esc(t)}</a>` : esc(t); }
+  return esc(t);
+}
+function leadsCard(client, leads) {
+  const title = '<h2>Lead details</h2>';
+  if (!leads.connected) return `<div class="card">${title}<p class="lede">The lead count above comes from Meta Ads. The names and contact details come from a separate source, Facebook Leads, and ${esc(client.name)}'s Facebook Page isn't connected there yet.</p><p class="note">Once the page is added in Windsor.ai, every lead in the period is listed here.</p></div>`;
+  if (leads.error) return `<div class="card">${title}<p class="error" role="alert">Couldn't load the lead details: ${esc(leads.error)}.</p></div>`;
+  // Only show answer columns that at least one lead filled in
+  const cols = client.leadFields.filter(([id]) => leads.rows.some((l) => String(l[id] ?? '').trim()));
+  const head = [['Received'], ...cols.map(([, label]) => [label]), ['Campaign'], ['Ad'], ['Form']];
+  const rows = leads.rows.map((l) => [fmtStamp(l.created_time), ...cols.map(([id]) => leadCell(id, l[id])), esc(l.campaign || ''), esc(l.ad_name || ''), esc(l.form_name || '')]);
+  const more = leads.total > leads.rows.length ? ` Showing the latest ${num(leads.rows.length)}.` : '';
+  return `<div class="card">${title}<p class="note">${num(leads.total)} ${leads.total === 1 ? 'lead' : 'leads'} from lead forms in this period, newest first. Times are Dubai time.${more} This can differ slightly from the count above, which also includes leads tracked on the website.</p>${table(head, rows, 'No lead form submissions in this period.')}</div>`;
+}
+
 function metaPage(days, client, r) {
   if (!r.ok) return shell('/meta-ads', days, client, 'Meta Ads', '', failed('Meta Ads', r));
   const d = r.data;
   const body = `${metaTiles(d)}
     <div class="card"><h2>Spend per day</h2>${chart(d.daily, 'spend', 'Spend', (v) => `${d.currency} ${dec(v, 2)}`)}</div>
-    <div class="card"><h2>Campaigns</h2><p class="note">Reach counts people, so campaign reach adds up to more than the total: one person can see several campaigns.</p>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Reach', 1], ['Link clicks', 1], ['Cost per link click', 1], ['Leads', 1], ['Cost per lead', 1]], d.campaigns.map((c) => [esc(c.campaign), money(c.spend, d.currency), num(c.impressions), num(c.reach), num(c.link_clicks), n(c.link_clicks) ? money(ratio(c.spend, c.link_clicks), d.currency) : '—', num(c.actions_lead), n(c.actions_lead) ? money(ratio(c.spend, c.actions_lead), d.currency) : '—']), 'No campaigns ran in this period.')}</div>`;
+    <div class="card"><h2>Campaigns</h2><p class="note">Reach counts people, so campaign reach adds up to more than the total: one person can see several campaigns.</p>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Reach', 1], ['Link clicks', 1], ['Cost per link click', 1], ['Leads', 1], ['Cost per lead', 1]], d.campaigns.map((c) => [esc(c.campaign), money(c.spend, d.currency), num(c.impressions), num(c.reach), num(c.link_clicks), n(c.link_clicks) ? money(ratio(c.spend, c.link_clicks), d.currency) : '—', num(c.actions_lead), n(c.actions_lead) ? money(ratio(c.spend, c.actions_lead), d.currency) : '—']), 'No campaigns ran in this period.')}</div>
+    ${leadsCard(client, d.leads)}`;
   return shell('/meta-ads', days, client, 'Meta Ads', '', body);
 }
 
