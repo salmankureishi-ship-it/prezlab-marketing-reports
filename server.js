@@ -12,6 +12,7 @@
 
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -248,6 +249,13 @@ const CSS2 = `
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
 .move { font-weight:600; white-space:nowrap; }
+.byline { margin:0; font-size:12px; letter-spacing:.02em; color:var(--muted); opacity:.85; text-align:right; }
+.brand .tools { justify-content:flex-end; gap:14px; }
+.stamp { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 0; font-size:13px; color:var(--muted); }
+.stamp time { color:var(--fg); font-weight:600; }
+.stamp .dot { width:8px; height:8px; border-radius:50%; background:#8EF0B4; box-shadow:0 0 0 0 rgba(142,240,180,.6); animation:pulse 2.4s ease-out infinite; flex:none; }
+@keyframes pulse { to { box-shadow:0 0 0 9px rgba(142,240,180,0); } }
+@media (max-width:700px) { .byline { text-align:left; flex-basis:100%; order:3; } }
 /* Motion: small, quick, and off for anyone who asks for less of it */
 @view-transition { navigation: auto; }
 .nav.main .pill.on { view-transition-name: nav-pill; }
@@ -394,10 +402,13 @@ const fmtDay = (s) => new Date(`${s}T00:00:00Z`).toLocaleDateString('en-GB', { d
 // ---------- Windsor.ai ----------
 
 const cache = new Map();
+// Remembers, per page load, the oldest answer used, so each tab can say when its numbers were fetched
+const fetchClock = new AsyncLocalStorage();
+const noteFetch = (at) => { const c = fetchClock.getStore(); if (c) c.oldest = Math.min(c.oldest, at); };
 async function windsor(connector, account, fields, [from, to]) {
   const key = [connector, account, fields.join(','), from, to].join('|');
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MINUTES * 60000) return hit.rows;
+  if (hit && Date.now() - hit.at < CACHE_MINUTES * 60000) { noteFetch(hit.at); return hit.rows; }
   const qs = new URLSearchParams({ api_key: WINDSOR_KEY, fields: fields.join(','), date_from: from, date_to: to, select_accounts: account });
   let res;
   try {
@@ -412,6 +423,7 @@ async function windsor(connector, account, fields, [from, to]) {
   const rows = Array.isArray(body) ? body : body && Array.isArray(body.data) ? body.data : null;
   if (!rows) throw new Error('Windsor.ai sent an unexpected answer');
   cache.set(key, { at: Date.now(), rows });
+  noteFetch(Date.now());
   if (cache.size > 400) cache.delete(cache.keys().next().value);
   return rows;
 }
@@ -524,7 +536,10 @@ async function loadMeta(c, r) {
 const LOADERS = { ga4: loadGa4, gsc: loadGsc, ads: loadAds, meta: loadMeta };
 // A failure in one source must not take the page down.
 async function safe(name, c, r) {
-  try { return { ok: true, data: await LOADERS[name](c, r) }; } catch (e) { console.error(`[${name}] ${e.message}`); return { ok: false, error: e.message }; }
+  const clock = { oldest: Infinity };
+  return fetchClock.run(clock, async () => {
+    try { return { ok: true, data: await LOADERS[name](c, r), at: Number.isFinite(clock.oldest) ? clock.oldest : Date.now() }; } catch (e) { console.error(`[${name}] ${e.message}`); return { ok: false, error: e.message, at: Date.now() }; }
+  });
 }
 
 // ---------- rendering ----------
@@ -572,7 +587,20 @@ const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class
 const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors']];
 const toggle = (id, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" data-toggle="${id}"${extra}><span class="switch-track" aria-hidden="true"><span class="switch-water"></span><span class="switch-bubble"></span></span><span>${esc(label)}</span></label>`;
 const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
-const brandHtml = `<div class="brand">${logo}<div class="tools">${toggle('calm', 'Calm mode')}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div></div>`;
+// "Last updated" line. Set just before a page is built, used once by that page.
+let STAMP = '';
+const fmtFull = (t) => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Dubai' });
+function nextMonthly() {
+  const d = new Date(Date.now() + 4 * 3600 * 1000);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+function setStamp(at, kind) {
+  const when = at ? `<time datetime="${new Date(at).toISOString()}">${esc(fmtFull(at))}</time> Dubai time` : 'not yet';
+  const how = kind === 'monthly' ? ` · Updates automatically on the 1st of each month · Next update ${esc(nextMonthly())}` : kind === 'live' ? ' · Live: fetched when this page loaded' : ' · Refreshes whenever the report is opened, at most every 30 minutes';
+  STAMP = `<p class="stamp"><span class="dot" aria-hidden="true"></span>Last updated ${when}${how}</p>`;
+}
+const takeStamp = () => { const x = STAMP; STAMP = ''; return x; };
+const brandHtml = `<div class="brand">${logo}<div class="tools"><p class="byline">By Salman Kureishi &amp; Dareen Fuqaha · For internal use only</p>${toggle('calm', 'Calm mode')}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div></div>`;
 // Shown at once while the numbers load, then swapped for the real page
 function skeleton(path, days) {
   const bar = (w, h = 14) => `<div class="sk" style="width:${w};height:${h}px"></div>`;
@@ -599,7 +627,7 @@ function shell(path, days, client, title, lede, body, monthly) {
   const tools = monthly ? '' : `<div class="tools periods">${PERIODS.map((p) => `<a class="pill${p === days ? ' on' : ''}" href="${path}?days=${p}"${p === days ? ' aria-current="true"' : ''}>${p} days</a>`).join('')}</div>`;
   return page(`${title} · ${client.name}`, `<div class="wrap">
     ${brandHtml}
-    <div class="top"><div><h1>${esc(title)}</h1><p class="lede">${intro}</p></div>${tools}</div>
+    <div class="top"><div><h1>${esc(title)}</h1><p class="lede">${intro}</p>${takeStamp()}</div>${tools}</div>
     ${navHtml(path, days)}
     ${body}</div>`);
 }
@@ -1212,6 +1240,7 @@ function dashboardPage(report, recent, days, error) {
   return page('Website visitors by company', `<div class="wrap">
     ${brandHtml}
     ${navHtml('/visitors', days === 30 ? 28 : days)}
+    ${(setStamp(Date.now(), 'live'), takeStamp())}
     <div class="top">
       <div><h1>Website visitors by company</h1>${lede}</div>
       <div class="tools periods">${period}</div>
@@ -1226,7 +1255,8 @@ function orgPage(detail, listed, journeys, days, error) {
 
   if (error || !s.page_views) {
     return page('Organisation', `<div class="wrap">${brandHtml}
-    ${navHtml('/visitors', days === 30 ? 28 : days)}<div class="top"><div><h1>Organisation</h1></div><div class="tools">${back}</div></div>
+    ${navHtml('/visitors', days === 30 ? 28 : days)}
+    ${(setStamp(Date.now(), 'live'), takeStamp())}<div class="top"><div><h1>Organisation</h1></div><div class="tools">${back}</div></div>
       <section class="card"><p class="${error ? 'error' : 'empty'}">${error ? `The data couldn't be loaded: ${esc(error)}` : `No visits from this organisation in the last ${days} days.`}</p></section></div>`);
   }
 
@@ -1240,6 +1270,7 @@ function orgPage(detail, listed, journeys, days, error) {
   return page(d.company || 'Organisation', `<div class="wrap">
     ${brandHtml}
     ${navHtml('/visitors', days === 30 ? 28 : days)}
+    ${(setStamp(Date.now(), 'live'), takeStamp())}
     <div class="top">
       <div><h1>${esc(d.company)}</h1><p class="lede">${tags} ${facts}</p></div>
       <div class="tools">${back}</div>
@@ -1297,6 +1328,7 @@ function visitorPage(journeys, days, error) {
     : `Not tied to an organisation${j.kind ? ` (${esc(KIND[j.kind] || j.kind)})` : ''}`;
   return page('Visitor journey', `<div class="wrap">${brandHtml}
     ${navHtml('/visitors', days === 30 ? 28 : days)}
+    ${(setStamp(Date.now(), 'live'), takeStamp())}
     <div class="top"><div><h1>Visitor journey</h1><p class="lede">${error ? '' : who}. A visitor is recognised by network address, so people sharing one connection appear as one.</p></div><div class="tools">${back}</div></div>
     ${error ? `<section class="card"><p class="error" role="alert">The data couldn't be loaded: ${esc(error)}</p></section>` : journeysHtml(visitors, j.site, days, false)}</div>`);
 }
@@ -1470,6 +1502,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/') {
       return streamPage(res, '/', days, `Marketing overview · ${client.name}`, async () => {
         const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
+        setStamp(Math.min(ga4.at, gsc.at, ads.at, meta.at));
         return overviewPage(days, client, { ga4, gsc, ads, meta });
       });
     }
@@ -1504,16 +1537,16 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/competitor-ads') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
-      return streamPage(res, '/competitor-ads', days, `Competitor ads · ${client.name}`, async () => competitorAdsPage(days, client, await seoReport()));
+      return streamPage(res, '/competitor-ads', days, `Competitor ads · ${client.name}`, async () => { const rep = await seoReport(); setStamp(rep.ok && rep.data.ads_checked_at, 'monthly'); return competitorAdsPage(days, client, rep); });
     }
     if (url.pathname === '/rankings' || url.pathname === '/chatgpt') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
       const market = MARKET_NAMES[url.searchParams.get('market')] ? url.searchParams.get('market') : 'all';
       const render = url.pathname === '/rankings' ? rankingsPage : promptsPage;
-      return streamPage(res, url.pathname, days, `${url.pathname === '/rankings' ? 'Keyword rankings' : 'ChatGPT prompts'} · ${client.name}`, async () => render(days, client, await seoReport(), market));
+      return streamPage(res, url.pathname, days, `${url.pathname === '/rankings' ? 'Keyword rankings' : 'ChatGPT prompts'} · ${client.name}`, async () => { const rep = await seoReport(); setStamp(rep.ok && (url.pathname === '/rankings' ? rep.data.rank_checked_at : rep.data.prompt_checked_at), 'monthly'); return render(days, client, rep, market); });
     }
     const route = ROUTES[url.pathname];
-    if (route) return streamPage(res, url.pathname, days, `${NAV.find((x) => x[0] === url.pathname)[1]} · ${client.name}`, async () => route[1](days, client, await safe(route[0], client, r)));
+    if (route) return streamPage(res, url.pathname, days, `${NAV.find((x) => x[0] === url.pathname)[1]} · ${client.name}`, async () => { const got = await safe(route[0], client, r); setStamp(got.at); return route[1](days, client, got); });
     return send(res, 404, page('Not found', '<div class="wrap"><div class="card"><h1>Not found</h1><p class="lede"><a href="/">Back to the overview</a></p></div></div>'));
   } catch (e) {
     console.error(e && e.message);
