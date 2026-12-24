@@ -651,13 +651,63 @@ function metaTiles(d) {
 }
 
 function overviewPage(days, client, res) {
-  const block = (title, href, r, tiles) => (r.ok ? `<section><div class="src"><h2>${esc(title)}</h2><a href="${href}?days=${days}">Full report</a></div>${tiles(r.data)}</section>` : failed(title, r));
+  const head = (title, href, extra = '') => `<div class="src"><h2>${esc(title)}</h2><a href="${href}?days=${days}">Full report</a></div>${extra ? `<p class="note">${extra}</p>` : ''}`;
+  const block = (title, href, r, tiles) => (r.ok ? `<section>${head(title, href)}${tiles(r.data)}</section>` : failed(title, r));
+  const checked = (at) => (at ? `Last checked ${esc(fmtFull(at))} Dubai time. Updates on the 1st of each month.` : 'The first monthly check has not finished yet.');
+
+  // Google's AI answers, from Search Console
+  let genAi = '';
+  if (res.gsc.ok && res.gsc.data.genAi && (res.gsc.data.genAi.cur.impressions || res.gsc.data.genAi.cur.clicks)) {
+    const g = res.gsc.data.genAi; const cmp = (x, y) => (g.hasPrev ? delta(x, y) : '');
+    genAi = `<section>${head('Google AI answers (AI Overviews and AI Mode)', '/search-console')}<div class="tiles">${tile('AI impressions', num(g.cur.impressions), cmp(g.cur.impressions, g.prev.impressions))}${tile('AI clicks', num(g.cur.clicks), cmp(g.cur.clicks, g.prev.clicks))}${tile('Share of all impressions', res.gsc.data.cur.impressions ? pct(g.cur.impressions / res.gsc.data.cur.impressions, 0) : '—')}${tile('Pages shown in AI answers', num(g.pages.length >= 20 ? 20 : g.pages.length) + (g.pages.length >= 20 ? '+' : ''))}</div></section>`;
+  }
+
+  // Lead funnel from GA4 events
+  let funnel = '';
+  if (res.ga4.ok && res.ga4.data.events) {
+    const ev = res.ga4.data.events; const get = (re) => ev.rows.filter((e) => re.test(e.event_name)).reduce((x, e) => x + n(e.event_count), 0);
+    const started = get(/^form_start$/i); const leads = get(/^generate_lead$/i); const downloads = get(/download/i);
+    if (started || leads || downloads) funnel = `<section>${head('Website leads and actions', '/ga4')}<div class="tiles">${tile('Forms started', num(started))}${tile('Leads generated', num(leads), started ? `<p class="delta"><b>${pct(leads / started, 0)}</b> of forms started</p>` : '')}${tile('Key events', num(res.ga4.data.cur.keyEvents), delta(res.ga4.data.cur.keyEvents, res.ga4.data.prev.keyEvents))}${tile('Downloads', num(downloads))}</div></section>`;
+  }
+
+  // Monthly checks
+  let seo = '';
+  if (res.seo && res.seo.ok) {
+    const d = res.seo.data;
+    const ranks = (d.rankings || []).filter((k) => k.checked);
+    const within = (x) => ranks.filter((k) => k.position != null && k.position <= x).length;
+    const mapPack = (d.rank_features || []).filter((f) => f.feature === 'local_pack').reduce((x, f) => ({ k: x.k + n(f.keywords), w: x.w + n(f.with_site) }), { k: 0, w: 0 });
+    seo += `<section>${head('Keyword rankings', '/rankings', checked(d.rank_checked_at))}<div class="tiles">${tile('Keywords tracked', num((d.rankings || []).length))}${tile('In the top 3', num(within(3)))}${tile('In the top 10', num(within(10)))}${tile('In the top 30', num(within(30)))}${mapPack.k ? tile('In the map pack', `${num(mapPack.w)} of ${num(mapPack.k)}`) : ''}</div></section>`;
+    const done = (d.prompts || []).filter((p) => p.status === 'done');
+    const named = done.filter((p) => p.mentioned);
+    const counts = new Map();
+    for (const p of done) { const seen = new Set(); for (const raw of p.brands || []) { const k = brandKey(raw); if (k && !seen.has(k)) { seen.add(k); counts.set(k, (counts.get(k) || 0) + 1); } } }
+    const order = [...counts.entries()].sort((x, y) => y[1] - x[1]);
+    const place = order.findIndex(([k]) => isOurBrand(k));
+    const rival = order.find(([k]) => !isOurBrand(k));
+    const rivalName = rival ? brandLabel(((done.flatMap((p) => p.brands || [])).find((raw) => brandKey(raw) === rival[0])) || rival[0]) : '';
+    seo += `<section>${head('ChatGPT prompts', '/chatgpt', checked(d.prompt_checked_at))}<div class="tiles">${tile('Prompts checked', num(done.length))}${tile('Mentioned in', done.length ? `${num(named.length)} of ${num(done.length)}` : '—')}${tile('Site cited as a source', done.length ? num(done.filter((p) => p.cited).length) : '—')}${tile('Rank among companies named', place >= 0 ? `#${place + 1}` : '—')}${rival ? tile('Most-named competitor', esc(rivalName), `<p class="delta"><b>${num(rival[1])}</b> prompts</p>`) : ''}</div></section>`;
+    const comp = (d.competitor_ads || []).filter((c) => client.competitors.includes(c.domain));
+    if (comp.length) seo += `<section>${head('Competitor ads on Google', '/competitor-ads', checked(d.ads_checked_at))}<div class="tiles">${comp.sort((x, y) => y.total - x.total).map((c) => tile(c.domain, num(c.total), `<p class="delta">${c.total ? 'ads found' : 'no Google ads found'}</p>`)).join('')}</div></section>`;
+  } else if (res.seo) { seo = failed('Keyword rankings, ChatGPT prompts and competitor ads', res.seo); }
+
+  // Website visitors by company
+  let visitors = '';
+  if (res.visitors && res.visitors.ok) {
+    const v = res.visitors.data.summary || {};
+    visitors = `<section>${head('Website visitors by company', '/visitors', `Last ${res.visitors.days} days, from the site's own visitor tracking.`)}<div class="tiles">${tile('Organisations identified', num(v.companies))}${tile('Hot leads', num(v.hot))}${tile('Visitors', num(v.visitors))}${tile('Returning visitors', num(v.returning_visitors))}${tile('Key actions', num(v.actions))}${tile('Share of visits identified', v.match_pct != null ? `${Math.round(Number(v.match_pct))}%` : '—')}</div></section>`;
+  } else if (res.visitors) { visitors = failed('Website visitors by company', res.visitors); }
+
   const body = `${block('Website (GA4)', '/ga4', res.ga4, ga4Tiles)}
     ${res.ga4.ok ? `<div class="card"><h2>Sessions per day</h2>${chart(res.ga4.data.daily, 'sessions', 'Sessions')}</div>` : ''}
+    ${funnel}
     ${block('Organic search (Search Console)', '/search-console', res.gsc, gscTiles)}
+    ${genAi}
     ${block('Google Ads', '/google-ads', res.ads, adsTiles)}
-    ${block('Meta Ads', '/meta-ads', res.meta, metaTiles)}`;
-  return shell('/', days, client, 'Marketing overview', '', body);
+    ${block('Meta Ads', '/meta-ads', res.meta, metaTiles)}
+    ${seo}
+    ${visitors}`;
+  return shell('/', days, client, 'Marketing overview', 'One summary of every tab; open any section for the detail.', body);
 }
 
 // Events GA4 records by itself on every site; they say little about intent
@@ -1580,9 +1630,11 @@ const server = http.createServer(async (req, res) => {
     const r = ranges(days);
     if (url.pathname === '/') {
       return streamPage(res, '/', days, `Marketing overview · ${client.name}`, async () => {
-        const [ga4, gsc, ads, meta] = await Promise.all(['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)));
+        const vd = days === 28 ? 30 : days;
+        const visitorsLoad = REPORT_URL && REPORT_KEY ? fetchReport(vd).then((data) => ({ ok: true, data, days: vd })).catch((e) => { console.error(`[visitors] ${e.message}`); return { ok: false, error: 'the visitor data could not be reached' }; }) : null;
+        const [ga4, gsc, ads, meta, seo, visitors] = await Promise.all([...['ga4', 'gsc', 'ads', 'meta'].map((s) => safe(s, client, r)), SEO_URL && SEO_KEY ? seoReport() : null, visitorsLoad]);
         setStamp(Math.min(ga4.at, gsc.at, ads.at, meta.at));
-        return overviewPage(days, client, { ga4, gsc, ads, meta });
+        return overviewPage(days, client, { ga4, gsc, ads, meta, seo, visitors });
       });
     }
     if (url.pathname.startsWith('/visitors')) {
