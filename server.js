@@ -271,6 +271,38 @@ details.more > ol { transform-origin:top left; animation:grow .22s cubic-bezier(
 .finder input:focus, .finder input:not(:placeholder-shown) { width:min(320px, 100%); cursor:text; outline:2px solid var(--accent); outline-offset:1px; background-color:rgba(255,255,255,.12); }
 .finder input:focus::placeholder { color:var(--muted); }
 .finder output { font-size:13px; color:var(--muted); }
+/* Liquid glass: light that follows the pointer, panels that respond, a background that drifts */
+body::after { content:""; position:fixed; inset:-20%; z-index:-1; pointer-events:none; background:
+  radial-gradient(34vw 34vw at 22% 30%, rgba(120,235,245,.16), transparent 60%),
+  radial-gradient(30vw 30vw at 78% 64%, rgba(40,150,255,.14), transparent 60%),
+  radial-gradient(26vw 26vw at 55% 12%, rgba(182,237,243,.12), transparent 60%);
+  filter:blur(30px); transform:translate3d(0, calc(var(--sy, 0) * -0.12px), 0); animation:drift 26s ease-in-out infinite alternate; }
+@keyframes drift { from { background-position:0 0, 0 0, 0 0; } to { background-position:6vw 4vw, -5vw -6vw, 3vw 7vw; } }
+body::before { transform:translate3d(0, calc(var(--sy, 0) * -0.05px), 0) scale(1.12); }
+.card::after, .ad::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; opacity:0; transition:opacity .3s ease;
+  background:radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), rgba(255,255,255,.20), rgba(182,237,243,.07) 45%, transparent 70%); }
+.card:hover::after, .ad:hover::after { opacity:1; }
+.ad { position:relative; overflow:hidden; }
+.ad > * { position:relative; }
+.card:hover, .ad:hover { border-color:rgba(255,255,255,.32); -webkit-backdrop-filter:blur(28px) saturate(190%); backdrop-filter:blur(28px) saturate(190%); }
+.tiles .card { transform:perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(var(--lift, 0)); transform-style:preserve-3d; }
+.tiles .card:hover { --lift:-3px; transform:perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(var(--lift, 0)); }
+.tiles .card .big { transition:text-shadow .3s ease; }
+.tiles .card:hover .big { text-shadow:0 0 22px rgba(182,237,243,.55); }
+.nav.main { position:sticky; top:10px; z-index:20; padding:6px; margin:-6px; border-radius:28px; border:1px solid transparent; transition:background .3s ease, border-color .3s ease, box-shadow .3s ease, backdrop-filter .3s ease; }
+.nav.main.stuck { background:rgba(0,45,49,.55); border-color:rgba(255,255,255,.18); -webkit-backdrop-filter:blur(26px) saturate(180%); backdrop-filter:blur(26px) saturate(180%); box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 14px 34px rgba(0,0,0,.35); }
+.reveal { animation:none !important; opacity:0; transform:translateY(22px) scale(.985); filter:blur(6px); transition:opacity .6s ease, transform .6s cubic-bezier(.2,.8,.2,1), filter .6s ease; }
+.reveal.in { opacity:1; transform:none; filter:none; }
+@media print { .reveal { opacity:1; transform:none; filter:none; } .nav.main { position:static; } }
+.chartbox { position:relative; cursor:crosshair; }
+.probe-line { stroke:rgba(182,237,243,.55); stroke-width:1; stroke-dasharray:3 4; }
+.probe-dot { fill:var(--accent); stroke:rgba(0,37,40,.9); stroke-width:2; filter:drop-shadow(0 0 6px rgba(182,237,243,.9)); }
+.tip { position:absolute; top:0; left:0; pointer-events:none; padding:7px 12px; border-radius:14px; font-size:13px; white-space:nowrap; color:var(--fg); background:rgba(0,45,49,.72); border:1px solid rgba(255,255,255,.22); -webkit-backdrop-filter:blur(16px) saturate(170%); backdrop-filter:blur(16px) saturate(170%); box-shadow:inset 0 1px 0 rgba(255,255,255,.25), 0 10px 24px rgba(0,0,0,.35); transition:transform .12s ease-out; }
+.tip b { color:var(--accent); }
+.track .fill, .pill.on { background-image:linear-gradient(120deg, rgba(255,255,255,0) 30%, rgba(255,255,255,.55) 50%, rgba(255,255,255,0) 70%); background-size:250% 100%; background-position:120% 0; background-repeat:no-repeat; }
+.pill.on:hover { background-position:-60% 0; transition:background-position .7s ease, transform .18s cubic-bezier(.3,1.4,.5,1); }
+@media (prefers-reduced-transparency: reduce) { .nav.main.stuck, .tip { -webkit-backdrop-filter:none; backdrop-filter:none; background:#00363B; } }
+@media (prefers-reduced-motion: reduce) { body::after { animation:none; transform:none; } body::before { transform:none; } .reveal { opacity:1; transform:none; filter:none; } .tiles .card { transform:none; } }
 @media (prefers-reduced-motion: reduce) { *, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation:none !important; transition:none !important; } .pill:hover, .pill:active, .tiles .card:hover, .ad:hover { transform:none; } }
 .more { margin-top:14px; border-top:1px solid var(--line); padding-top:12px; font-size:14px; }
 .more summary { cursor:pointer; font-weight:600; color:var(--accent); }
@@ -490,12 +522,14 @@ function chart(rows, key, label, fmt = num) {
   const x = (i) => L + (i * (W - L - R)) / (rows.length - 1);
   const y = (v) => T + (1 - v / max) * (H - T - B);
   const pts = vals.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`);
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} per day, highest ${esc(fmt(max))}">
+  const data = rows.map((r, i) => ({ x: Number(x(i).toFixed(1)), y: Number(y(vals[i]).toFixed(1)), d: fmtDay(r.date), v: String(fmt(vals[i])) }));
+  return `<div class="chartbox" data-label="${esc(label)}" data-pts="${esc(JSON.stringify(data))}"><svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} per day, highest ${esc(fmt(max))}">
     <line class="grid" x1="${L}" x2="${W - R}" y1="${y(max)}" y2="${y(max)}"/><line class="grid" x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}"/>
     <polygon class="area" points="${L},${H - B} ${pts.join(' ')} ${W - R},${H - B}"/>
     <polyline class="line" points="${pts.join(' ')}"/>
     <text x="${L}" y="14">Highest day: ${esc(fmt(max))}</text>
-    <text x="${L}" y="${H - 6}">${esc(fmtDay(rows[0].date))}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(fmtDay(rows[rows.length - 1].date))}</text></svg>`;
+    <text x="${L}" y="${H - 6}">${esc(fmtDay(rows[0].date))}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(fmtDay(rows[rows.length - 1].date))}</text>
+    <g class="probe" visibility="hidden"><line class="probe-line" y1="${T}" y2="${H - B}"/><circle class="probe-dot" r="5"/></g></svg><div class="tip" role="status" hidden></div></div>`;
 }
 
 function table(head, rows, empty = 'Nothing in this period.') {
@@ -969,6 +1003,75 @@ const APP_JS = `(() => {
       out.textContent = q ? shown + ' of ' + rows.length + ' rows' : '';
     });
     input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; input.dispatchEvent(new Event('input')); input.blur(); } });
+  });
+  // Light follows the pointer across glass panels; tiles tilt toward it
+  const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
+  if (fine) {
+    document.querySelectorAll('.card, .ad').forEach((el) => {
+      const tilt = !calm && el.parentElement && el.parentElement.classList.contains('tiles');
+      el.addEventListener('pointermove', (e) => {
+        const b = el.getBoundingClientRect();
+        const px = (e.clientX - b.left) / b.width, py = (e.clientY - b.top) / b.height;
+        el.style.setProperty('--mx', (px * 100).toFixed(1) + '%');
+        el.style.setProperty('--my', (py * 100).toFixed(1) + '%');
+        if (tilt) { el.style.setProperty('--ry', ((px - 0.5) * 7).toFixed(2) + 'deg'); el.style.setProperty('--rx', ((0.5 - py) * 7).toFixed(2) + 'deg'); }
+      });
+      el.addEventListener('pointerleave', () => { el.style.removeProperty('--rx'); el.style.removeProperty('--ry'); });
+    });
+  }
+  // The background drifts with the page and the tab bar turns to glass once it sticks
+  const nav = document.querySelector('.wrap:not(#sk) .nav.main');
+  let ticking = false;
+  const onScroll = () => {
+    ticking = false;
+    if (!calm) document.documentElement.style.setProperty('--sy', String(Math.round(scrollY)));
+    if (nav) nav.classList.toggle('stuck', nav.getBoundingClientRect().top <= 12 && scrollY > 40);
+  };
+  addEventListener('scroll', () => { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
+  onScroll();
+  // Sections below the fold settle into place as they scroll into view
+  if (!calm && 'IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => entries.forEach((en) => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } }), { rootMargin: '0px 0px -8% 0px', threshold: 0.05 });
+    document.querySelectorAll('.wrap:not(#sk) > *, .ads > .ad, .two > .card').forEach((el) => {
+      if (el.getBoundingClientRect().top > innerHeight * 0.92 && !el.querySelector('.reveal') && !el.closest('.reveal')) { el.classList.add('reveal'); io.observe(el); }
+    });
+  }
+  // Headline numbers count up once
+  if (!calm) {
+    document.querySelectorAll('.tiles .big').forEach((el) => {
+      const m = /^([^\\d]*)(\\d[\\d,]*)(\\.\\d+)?(.*)$/.exec(el.textContent.trim());
+      if (!m || el.children.length) return;
+      const target = parseFloat((m[2] + (m[3] || '')).replace(/,/g, ''));
+      if (!isFinite(target) || target === 0) return;
+      const places = m[3] ? m[3].length - 1 : 0, final = el.textContent, start = performance.now(), dur = 700;
+      const step = (now) => {
+        const t = Math.min(1, (now - start) / dur), eased = 1 - Math.pow(1 - t, 3);
+        if (t >= 1) { el.textContent = final; return; }
+        el.textContent = m[1] + (target * eased).toLocaleString('en-GB', { minimumFractionDigits: places, maximumFractionDigits: places }) + m[4];
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  // Charts: move across to read each day
+  document.querySelectorAll('.chartbox').forEach((box) => {
+    let pts; try { pts = JSON.parse(box.dataset.pts || '[]'); } catch (e) { return; }
+    const svg = box.querySelector('svg'), probe = box.querySelector('.probe'), tip = box.querySelector('.tip');
+    if (!pts.length || !svg || !probe || !tip) return;
+    const line = probe.querySelector('line'), dot = probe.querySelector('circle');
+    const show = (clientX) => {
+      const r = svg.getBoundingClientRect(), scale = r.width / 720, vx = (clientX - r.left) / scale;
+      let best = pts[0]; for (const p of pts) if (Math.abs(p.x - vx) < Math.abs(best.x - vx)) best = p;
+      line.setAttribute('x1', best.x); line.setAttribute('x2', best.x); dot.setAttribute('cx', best.x); dot.setAttribute('cy', best.y);
+      probe.setAttribute('visibility', 'visible');
+      tip.hidden = false; tip.textContent = '';
+      const b = document.createElement('b'); b.textContent = best.v; tip.append(best.d + ' · ', b);
+      const w = tip.offsetWidth, left = Math.max(0, Math.min(r.width - w, best.x * scale - w / 2));
+      tip.style.transform = 'translate(' + left.toFixed(0) + 'px,' + Math.max(0, best.y * scale - 44).toFixed(0) + 'px)';
+    };
+    box.addEventListener('pointermove', (e) => show(e.clientX));
+    box.addEventListener('pointerdown', (e) => show(e.clientX));
+    box.addEventListener('pointerleave', () => { probe.setAttribute('visibility', 'hidden'); tip.hidden = true; });
   });
   // Buttons lean a little toward the pointer
   if (!calm && matchMedia('(hover: hover) and (pointer: fine)').matches) {
