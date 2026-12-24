@@ -44,6 +44,12 @@ async function seed(body) {
   const keywords = (body.keywords || []).filter((k) => MARKETS[k.market] && String(k.keyword || "").trim());
   const prompts = (body.prompts || []).filter((p) => MARKETS[p.market] && String(p.prompt || "").trim());
   const out = { keywords: 0, prompts: 0 };
+  // The competitor list is kept with the app; store it so the monthly run uses the same one
+  if (Array.isArray(body.competitors)) {
+    const list = body.competitors.map((d) => String(d || "").trim().toLowerCase()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)).slice(0, 6);
+    await db("POST", "seo_settings?on_conflict=key", [{ key: "competitors", value: list.join(",") }], "resolution=merge-duplicates,return=minimal");
+    out.competitors = list.length;
+  }
   if (keywords.length) {
     await db("PATCH", "seo_keywords?active=eq.true", { active: false }, "return=minimal");
     const saved = [];
@@ -197,7 +203,7 @@ async function collectKind(kind, limit, cfg) {
 // ---------- competitor ads (Google Ads Transparency Center) ----------
 
 async function competitorAds(cfg, month) {
-  const domains = [cfg.domain, ...String(cfg.competitors || "").split(",")].map((d) => String(d || "").trim().toLowerCase()).filter(Boolean);
+  const domains = String(cfg.competitors || "").split(",").map((d) => String(d || "").trim().toLowerCase()).filter(Boolean);
   const out = [];
   let cost = 0;
   for (const domain of [...new Set(domains)]) {

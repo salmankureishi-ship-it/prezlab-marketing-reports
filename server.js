@@ -33,6 +33,8 @@ const CLIENTS = {
     gsc: 'https://prezlab.com/',
     google_ads: '786-938-9143',
     facebook: '900964514051792',
+    // Sites whose Google ads are watched on the Competitor ads tab
+    competitors: ['presentationexperts.ae', 'ppt.ae', 'rekarda.com'],
     // Facebook Page ID from Windsor's Facebook Leads source
     facebook_leads: '1044165992372428',
     // Lead form answers to show, in order: [[Windsor field IDs, first filled one wins], column heading]
@@ -271,6 +273,22 @@ details.more > ol { transform-origin:top left; animation:grow .22s cubic-bezier(
 .finder input:focus, .finder input:not(:placeholder-shown) { width:min(320px, 100%); cursor:text; outline:2px solid var(--accent); outline-offset:1px; background-color:rgba(255,255,255,.12); }
 .finder input:focus::placeholder { color:var(--muted); }
 .finder output { font-size:13px; color:var(--muted); }
+/* Liquid switch: a glass bubble that stretches as it crosses, with water rising behind it */
+.switch { display:inline-flex; align-items:center; gap:10px; font-size:13px; font-weight:600; cursor:pointer; user-select:none; }
+.switch input { position:absolute; opacity:0; width:1px; height:1px; }
+.switch-track { position:relative; width:54px; height:30px; flex:none; border-radius:999px; overflow:hidden; background:rgba(0,0,0,.28); border:1px solid rgba(255,255,255,.2); box-shadow:inset 0 2px 6px rgba(0,0,0,.45), inset 0 -1px 0 rgba(255,255,255,.12); }
+.switch-water { position:absolute; left:-10%; right:-10%; bottom:0; height:0; background:linear-gradient(180deg, rgba(182,237,243,.95), rgba(40,170,190,.9)); transition:height .5s cubic-bezier(.3,1.3,.5,1); border-radius:45% 55% 0 0 / 30% 30% 0 0; }
+.switch-water::before { content:""; position:absolute; left:0; right:0; top:-5px; height:10px; background:radial-gradient(12px 7px at 20% 100%, rgba(182,237,243,.95) 98%, transparent), radial-gradient(12px 7px at 60% 100%, rgba(182,237,243,.95) 98%, transparent), radial-gradient(12px 7px at 100% 100%, rgba(182,237,243,.95) 98%, transparent); animation:slosh 2.6s ease-in-out infinite alternate; }
+@keyframes slosh { from { transform:translateX(-6px); } to { transform:translateX(6px); } }
+.switch-bubble { position:absolute; top:3px; left:3px; width:22px; height:22px; border-radius:999px; background:radial-gradient(circle at 32% 28%, rgba(255,255,255,.95), rgba(255,255,255,.35) 38%, rgba(255,255,255,.12) 70%); border:1px solid rgba(255,255,255,.55); box-shadow:0 2px 6px rgba(0,0,0,.35), inset 0 -3px 6px rgba(255,255,255,.25); -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px); transition:left .38s cubic-bezier(.3,1.4,.5,1), width .19s ease, border-radius .19s ease; }
+.switch input:checked + .switch-track .switch-water { height:78%; }
+.switch input:checked + .switch-track .switch-bubble { left:27px; }
+.switch:active .switch-bubble { width:30px; }
+.switch:active input:checked + .switch-track .switch-bubble { left:19px; }
+.switch input:focus-visible + .switch-track { outline:2px solid var(--accent); outline-offset:2px; }
+.calm *, .calm *::before, .calm *::after { animation:none !important; transition:none !important; }
+.calm .reveal { opacity:1; transform:none; filter:none; }
+.calm .tiles .card, .calm .pill:hover { transform:none; }
 /* Liquid glass: light that follows the pointer, panels that respond, a background that drifts */
 body::after { content:""; position:fixed; inset:-20%; z-index:-1; pointer-events:none; background:
   radial-gradient(34vw 34vw at 22% 30%, rgba(120,235,245,.16), transparent 60%),
@@ -314,6 +332,12 @@ body::before { transform:translate3d(0, calc(var(--sy, 0) * -0.05px), 0) scale(1
 .ad-noimg { display:flex; align-items:center; justify-content:center; font-size:12px; color:var(--muted); }
 .gad img { width:100%; height:auto; max-height:260px; object-fit:contain; border-radius:12px; background:#fff; margin-bottom:10px; display:block; }
 .ad-noimg.wide { width:100%; height:120px; margin-bottom:10px; }
+.serp { margin:12px 0; padding:14px; border-radius:14px; background:rgba(0,0,0,.22); border:1px solid rgba(255,255,255,.1); }
+.serp p { margin:0; }
+.serp-url { font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.serp-title { font-size:17px; font-weight:600; color:var(--accent); margin:4px 0 !important; }
+.serp-desc { font-size:14px; }
+.more ol + ol { border-top:1px solid var(--line); padding-top:10px; }
 .ad h3 { margin:0; font-size:16px; line-height:1.3; overflow-wrap:anywhere; }
 .adtext { margin:0 0 12px; white-space:pre-line; overflow-wrap:anywhere; }
 .adstats { display:grid; grid-template-columns:repeat(auto-fit, minmax(92px, 1fr)); gap:10px; margin:14px 0 0; padding-top:14px; border-top:1px solid var(--line); }
@@ -448,14 +472,17 @@ async function loadGsc(c, r) {
 
 async function loadAds(c, r) {
   const T = ['spend', 'clicks', 'impressions', 'conversions'];
-  const [cur, prev, daily, campaigns] = await Promise.all([
+  const AD = ['ad_group_ad_ad_id', 'campaign', 'ad_group_name', 'ad_group_ad_status', 'ad_group_ad_ad_type', 'ad_group_ad_ad_strength', 'ad_group_ad_ad_responsive_search_ad_headlines', 'ad_group_ad_ad_responsive_search_ad_descriptions', 'ad_group_ad_ad_final_urls', 'spend', 'clicks', 'impressions', 'conversions'];
+  const adsLoad = windsor('google_ads', c.google_ads, AD, r.cur).then((rows) => ({ rows: top(rows, 'spend', 60) })).catch((e) => { console.error(`[google ads] ${e.message}`); return { error: e.message, rows: [] }; });
+  const [cur, prev, daily, campaigns, ads] = await Promise.all([
     windsor('google_ads', c.google_ads, T, r.cur),
     windsor('google_ads', c.google_ads, T, r.prev),
     windsor('google_ads', c.google_ads, ['date', 'spend'], r.cur),
     windsor('google_ads', c.google_ads, ['campaign', ...T, 'account_currency_code'], r.cur),
+    adsLoad,
   ]);
   const tot = (rows) => { const t = first(rows); return { spend: n(t.spend), clicks: n(t.clicks), impressions: n(t.impressions), conversions: n(t.conversions) }; };
-  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency_code || '' };
+  return { cur: tot(cur), prev: tot(prev), daily: byDate(daily), campaigns: top(campaigns, 'spend', 30), currency: first(campaigns).account_currency_code || '', ads };
 }
 
 async function loadLeads(c, r) {
@@ -539,8 +566,9 @@ function table(head, rows, empty = 'Nothing in this period.') {
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
 const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads']];
+const toggle = (id, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" data-toggle="${id}"${extra}><span class="switch-track" aria-hidden="true"><span class="switch-water"></span><span class="switch-bubble"></span></span><span>${esc(label)}</span></label>`;
 const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
-const brandHtml = `<div class="brand">${logo}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div>`;
+const brandHtml = `<div class="brand">${logo}<div class="tools">${toggle('calm', 'Calm mode')}<form method="post" action="/logout"><button class="pill" type="submit">Sign out</button></form></div></div>`;
 // Shown at once while the numbers load, then swapped for the real page
 function skeleton(path, days) {
   const bar = (w, h = 14) => `<div class="sk" style="width:${w};height:${h}px"></div>`;
@@ -683,12 +711,46 @@ function gscPage(days, client, r) {
   return shell('/search-console', days, client, 'Organic search', lede, body);
 }
 
+// Google returns headlines and descriptions as a list written out as text
+function textList(v) {
+  if (Array.isArray(v)) return v.map((x) => plain(typeof x === 'string' ? x : x && x.text)).filter(Boolean);
+  try { const j = JSON.parse(String(v || '[]')); return Array.isArray(j) ? j.map((x) => plain(typeof x === 'string' ? x : x && x.text)).filter(Boolean) : []; } catch { return []; }
+}
+const GAD_STATUS = { ENABLED: 'Active', PAUSED: 'Paused', REMOVED: 'Removed' };
+const GAD_TYPE = { RESPONSIVE_SEARCH_AD: 'Responsive search ad', EXPANDED_TEXT_AD: 'Text ad', RESPONSIVE_DISPLAY_AD: 'Responsive display ad', VIDEO_AD: 'Video ad', IMAGE_AD: 'Image ad', DEMAND_GEN_MULTI_ASSET_AD: 'Demand Gen ad' };
+const STRENGTH = { EXCELLENT: 'Excellent', GOOD: 'Good', AVERAGE: 'Average', POOR: 'Poor', PENDING: 'Pending', NO_ADS: 'No ads' };
+function googleAdsCard(d) {
+  const ads = d.ads || { rows: [] };
+  if (ads.error) return `<div class="card"><h2>Ads</h2><p class="error" role="alert">Couldn't load the ads: ${esc(ads.error)}.</p></div>`;
+  if (!ads.rows.length) return '<div class="card"><h2>Ads</h2><p class="empty">No ads delivered in this period.</p></div>';
+  const stat = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  const cards = ads.rows.map((a) => {
+    const heads = textList(a.ad_group_ad_ad_responsive_search_ad_headlines);
+    const descs = textList(a.ad_group_ad_ad_responsive_search_ad_descriptions);
+    const url = safeHttps(textList(a.ad_group_ad_ad_final_urls)[0]);
+    const active = a.ad_group_ad_status === 'ENABLED';
+    const strength = STRENGTH[a.ad_group_ad_ad_strength];
+    return `<article class="ad" data-active="${active ? 1 : 0}">
+      <h3>${esc(plain(a.ad_group_name) || 'Ad')}</h3>
+      <p class="sub">${esc(plain(a.campaign))}</p>
+      <p class="sub"><span class="score ${active ? 'warm' : 'cold'}">${esc(GAD_STATUS[a.ad_group_ad_status] || plain(a.ad_group_ad_status || ''))}</span> ${esc(GAD_TYPE[a.ad_group_ad_ad_type] || '')}${strength ? ` · Ad strength: ${esc(strength)}` : ''}</p>
+      ${heads.length ? `<div class="serp"><p class="serp-url">${esc(url ? url.replace(/^https:\/\//, '').replace(/\/$/, '') : 'Ad')}</p><p class="serp-title">${esc(heads.slice(0, 3).join(' | '))}</p><p class="serp-desc">${esc(descs.slice(0, 2).join(' '))}</p></div>
+      <details class="more"><summary>All ${num(heads.length)} headlines and ${num(descs.length)} descriptions</summary><ol>${heads.map((h) => `<li>${esc(h)}</li>`).join('')}</ol><ol>${descs.map((h) => `<li>${esc(h)}</li>`).join('')}</ol></details>` : '<p class="dim">No ad text available for this ad type.</p>'}
+      ${url ? `<p class="sub">Landing page: <a href="${esc(url)}" rel="noopener noreferrer" target="_blank">${esc(decodeSafe(new URL(url).pathname))}</a></p>` : ''}
+      <dl class="adstats">${stat('Spend', money(a.spend, d.currency))}${stat('Impressions', num(a.impressions))}${stat('Clicks', num(a.clicks))}${stat('Click rate', pct(ratio(a.clicks, a.impressions), 2))}${stat('Cost per click', n(a.clicks) ? money(ratio(a.spend, a.clicks), d.currency) : '—')}${stat('Conversions', dec(a.conversions, 0))}${stat('Cost per conversion', n(a.conversions) ? money(ratio(a.spend, a.conversions), d.currency) : '—')}</dl>
+    </article>`;
+  }).join('');
+  return `<section><div class="src"><h2>Ads</h2>${toggle('active-ads', 'Active ads only')}</div><p class="note">${num(ads.rows.length)} ads that delivered in this period, highest spend first. Google mixes the headlines and descriptions, so the preview shows one possible combination.</p><div class="ads">${cards}</div></section>`;
+}
+const safeHttps = (v) => { try { const u = new URL(String(v || '')); return u.protocol === 'https:' ? u.href : ''; } catch { return ''; } };
+
 function adsPage(days, client, r) {
   if (!r.ok) return shell('/google-ads', days, client, 'Google Ads', '', failed('Google Ads', r));
   const d = r.data;
   const body = `${adsTiles(d)}
     <div class="card"><h2>Spend per day</h2>${chart(d.daily, 'spend', 'Spend', (v) => `${d.currency} ${dec(v, 2)}`)}</div>
-    <div class="card"><h2>Campaigns</h2>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Clicks', 1], ['CTR', 1], ['Cost per click', 1], ['Conversions', 1], ['Cost per conversion', 1]], d.campaigns.map((c) => [esc(c.campaign), money(c.spend, d.currency), num(c.impressions), num(c.clicks), pct(ratio(c.clicks, c.impressions), 2), n(c.clicks) ? money(ratio(c.spend, c.clicks), d.currency) : '—', dec(c.conversions, 0), n(c.conversions) ? money(ratio(c.spend, c.conversions), d.currency) : '—']), 'No campaigns ran in this period.')}</div>`;
+    <div class="card"><h2>Campaigns</h2>${table([['Campaign'], ['Spend', 1], ['Impressions', 1], ['Clicks', 1], ['CTR', 1], ['Cost per click', 1], ['Conversions', 1], ['Cost per conversion', 1]], d.campaigns.map((c) => [esc(plain(c.campaign)), money(c.spend, d.currency), num(c.impressions), num(c.clicks), pct(ratio(c.clicks, c.impressions), 2), n(c.clicks) ? money(ratio(c.spend, c.clicks), d.currency) : '—', dec(c.conversions, 0), n(c.conversions) ? money(ratio(c.spend, c.conversions), d.currency) : '—']), 'No campaigns ran in this period.')}</div>
+    ${googleAdsCard(d)}`;
   return shell('/google-ads', days, client, 'Google Ads', '', body);
 }
 
@@ -710,7 +772,7 @@ function adsCard(d) {
     const status = AD_STATUS[a.effective_status] || plain(a.effective_status || '');
     const text = plain(a.body).trim();
     const headline = plain(a.title).trim();
-    return `<article class="ad">
+    return `<article class="ad" data-active="${a.effective_status === 'ACTIVE' ? 1 : 0}">
       <div class="ad-top">${img ? `<img src="${esc(img)}" alt="" loading="lazy" width="96" height="96">` : '<div class="ad-noimg">No preview</div>'}
         <div><h3>${esc(plain(a.ad_name))}</h3>
           <p class="sub">${esc(plain(a.campaign))} · ${esc(plain(a.adset_name))}</p>
@@ -720,7 +782,7 @@ function adsCard(d) {
       <dl class="adstats">${stat('Spend', money(a.spend, d.currency))}${stat('Impressions', num(a.impressions))}${stat('Reach', num(a.reach))}${stat('Link clicks', num(a.link_clicks))}${stat('Click rate', pct(ratio(a.link_clicks, a.impressions), 2))}${stat('Leads', num(a.actions_lead))}${stat('Cost per lead', n(a.actions_lead) ? money(ratio(a.spend, a.actions_lead), d.currency) : '—')}</dl>
     </article>`;
   }).join('');
-  return `<section><div class="src"><h2>Ads and creative</h2></div><p class="note">${num(ads.rows.length)} ads that delivered in this period, highest spend first. Thumbnails come from Meta and show the first frame for videos.</p><div class="ads">${cards}</div></section>`;
+  return `<section><div class="src"><h2>Ads and creative</h2>${toggle('active-ads', 'Active ads only')}</div><p class="note">${num(ads.rows.length)} ads that delivered in this period, highest spend first. Thumbnails come from Meta and show the first frame for videos.</p><div class="ads">${cards}</div></section>`;
 }
 
 function fmtStamp(v) {
@@ -781,9 +843,12 @@ async function seedSeo() {
   try {
     const read = (f) => JSON.parse(fs.readFileSync(path.join(__dirname, 'data', f), 'utf8'));
     const k = read('keywords.json'); const p = read('prompts.json');
-    const out = await seoCall('?action=seed', { method: 'POST', body: JSON.stringify({ keywords: k.keywords, prompts: p.prompts }) });
+    const out = await seoCall('?action=seed', { method: 'POST', body: JSON.stringify({ keywords: k.keywords, prompts: p.prompts, competitors: CLIENTS.prezlab.competitors }) });
     console.log(`[seo] lists synced: ${out.keywords} keywords, ${out.prompts} prompts`);
     seoCache = null;
+    // If a competitor was added since the last check, look up its ads now and not at the next monthly run
+    const have = new Set(((await seoCall('')).competitor_ads || []).map((c) => c.domain));
+    if (CLIENTS.prezlab.competitors.some((d) => !have.has(d))) { await seoCall('?action=ads', { method: 'POST', body: '{}' }); console.log('[seo] competitor ads refreshed'); }
   } catch (e) { console.error(`[seo] list sync failed: ${e.message}`); }
 }
 
@@ -862,7 +927,7 @@ function rankingsPage(days, client, res, market) {
   const body = `${marketPills('/rankings', market, days)}${notice}
     <div class="tiles">${tile('Keywords tracked', num(rows.length))}${tile('In the top 3', num(within(3)))}${tile('In the top 10', num(within(10)))}${tile('In the top 30', num(within(30)))}${tile('Not in the top 30', num(checked.filter((k) => k.position == null).length))}${hasPrev ? tile('Moved up', num(up)) + tile('Moved down', num(down)) : ''}</div>
     <div class="two">${rivalsCard}${featCard}</div>
-    <div class="card"><h2>Keywords</h2><p class="note">A dash under Position means the site was not in the top 30.${hasPrev ? ' Change compares with the previous monthly check.' : ' Changes will show from the second monthly check.'}</p>${table(head,
+    <div class="card"><div class="src"><h2>Keywords</h2>${toggle('top10', 'Top 10 only', ' data-col="Position" data-max="10"')}</div><p class="note">A dash under Position means the site was not in the top 30.${hasPrev ? ' Change compares with the previous monthly check.' : ' Changes will show from the second monthly check.'}</p>${table(head,
     rows.map((k) => [esc(k.keyword), ...(market === 'all' ? [esc(MARKET_NAMES[k.market] || k.market)] : []), k.position != null ? num(k.position) : '<span class="dim">—</span>', ...(hasPrev ? [rankChange(k)] : []), k.url ? `<a href="${esc(k.url)}" rel="noopener noreferrer" target="_blank">${esc(pathOf(k.url))}</a>` : '<span class="dim">—</span>']),
     'No keywords in this market.')}</div>`;
   return shell('/rankings', days, client, title, lede, body, true);
@@ -953,7 +1018,7 @@ function competitorAdsPage(days, client, res) {
   const lede = 'Ads each competitor has run on Google (Search, YouTube, Display and Maps), from Google\'s Ads Transparency Center. Checked once a month.';
   if (!res.ok) return shell('/competitor-ads', days, client, title, lede, failed(title, res), true);
   const site = String(res.data.domain || '').toLowerCase();
-  const rows = [...(res.data.competitor_ads || [])].sort((a, b) => (a.domain === site) - (b.domain === site) || b.total - a.total);
+  const rows = (res.data.competitor_ads || []).filter((c) => client.competitors.includes(c.domain)).sort((a, b) => b.total - a.total);
   if (!rows.length) return shell('/competitor-ads', days, client, title, lede, '<div class="card"><p class="empty">The first check has not run yet.</p></div>', true);
   const day = (v) => { const d = new Date(String(v || '').replace(' ', 'T').replace(' +00:00', 'Z')); return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); };
   const stamp = (v) => { const d = new Date(String(v || '').replace(' ', 'T').replace(' +00:00', 'Z')); return Number.isNaN(d.getTime()) ? 0 : d.getTime(); };
@@ -986,7 +1051,26 @@ function competitorAdsPage(days, client, res) {
 // Small enhancements; every page works without this script
 const APP_JS = `(() => {
   'use strict';
-  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let saved = null; try { saved = localStorage.getItem('calm'); } catch (e) { /* storage can be unavailable */ }
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches || saved === '1';
+  if (calm) document.documentElement.classList.add('calm');
+  // A row or card can be hidden by more than one control; it shows only when none of them hides it
+  const flag = (el, key, hide) => { const set = new Set((el.dataset.hid || '').split(' ').filter(Boolean)); if (hide) set.add(key); else set.delete(key); el.dataset.hid = [...set].join(' '); el.hidden = set.size > 0; };
+  document.querySelectorAll('input[data-toggle]').forEach((input) => {
+    const kind = input.dataset.toggle;
+    if (kind === 'calm') {
+      input.checked = saved === '1';
+      input.addEventListener('change', () => { try { localStorage.setItem('calm', input.checked ? '1' : '0'); } catch (e) { /* ignore */ } document.documentElement.classList.toggle('calm', input.checked); if (!input.checked) location.reload(); });
+    } else if (kind === 'active-ads') {
+      input.addEventListener('change', () => document.querySelectorAll('.ad[data-active]').forEach((ad) => flag(ad, 'active', input.checked && ad.dataset.active !== '1')));
+    } else if (kind === 'top10') {
+      const card = input.closest('.card'), table = card && card.querySelector('table');
+      if (!table) return;
+      const col = Array.from(table.tHead.rows[0].cells).findIndex((c) => c.textContent.trim() === input.dataset.col);
+      const max = Number(input.dataset.max);
+      input.addEventListener('change', () => Array.from(table.tBodies[0].rows).forEach((r) => { const v = parseInt(r.cells[col].textContent.replace(/,/g, ''), 10); flag(r, 'top', input.checked && !(v <= max)); }));
+    }
+  });
   // Expanding search above any long table
   document.querySelectorAll('.scroll > table').forEach((table, i) => {
     const rows = Array.from(table.tBodies[0] ? table.tBodies[0].rows : []);
@@ -999,7 +1083,7 @@ const APP_JS = `(() => {
     const text = rows.map((r) => r.textContent.toLowerCase());
     input.addEventListener('input', () => {
       const q = input.value.trim().toLowerCase(); let shown = 0;
-      rows.forEach((r, n) => { const ok = !q || text[n].includes(q); r.hidden = !ok; if (ok) shown++; });
+      rows.forEach((r, n) => { const ok = !q || text[n].includes(q); flag(r, 'find', !ok); if (ok) shown++; });
       out.textContent = q ? shown + ' of ' + rows.length + ' rows' : '';
     });
     input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { input.value = ''; input.dispatchEvent(new Event('input')); input.blur(); } });
