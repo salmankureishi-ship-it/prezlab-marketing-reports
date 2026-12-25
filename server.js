@@ -24,6 +24,21 @@ const REPORT_URL = process.env.REPORT_URL || '';
 const REPORT_KEY = process.env.REPORT_KEY || '';
 const VPERIODS = [7, 30, 90];
 const CRUSTDATA_KEY = process.env.CRUSTDATA_API_KEY || '';
+// The "Productization Ideas" document is kept encrypted in the repository (the repository is public) and opened with a key held only in the host's settings.
+const PRODUCT = (() => {
+  const key = process.env.PRODUCTIZATION_KEY || '';
+  if (!/^[a-f0-9]{64}$/.test(key)) return null;
+  try {
+    const raw = require('fs').readFileSync(require('path').join(__dirname, 'data', 'productization.enc'));
+    const d = require('crypto').createDecipheriv('aes-256-gcm', Buffer.from(key, 'hex'), raw.subarray(0, 12));
+    d.setAuthTag(raw.subarray(12, 28));
+    const html = require('zlib').gunzipSync(Buffer.concat([d.update(raw.subarray(28)), d.final()]));
+    const text = html.toString('utf8');
+    const a = text.indexOf('<script>'); const b = text.indexOf('</script>', a);
+    const hash = a >= 0 && b > a ? `'sha256-${require('crypto').createHash('sha256').update(text.slice(a + 8, b), 'utf8').digest('base64')}'` : "'none'";
+    return { html, csp: `default-src 'none'; script-src ${hash}; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'` };
+  } catch (e) { console.error(`[productization] could not open the document: ${e.message}`); return null; }
+})();
 const CRUSTDATA_BASE = process.env.CRUSTDATA_BASE || 'https://api.crustdata.com';
 const SEO_URL = process.env.SEO_URL || '';
 const SEO_KEY = process.env.SEO_KEY || '';
@@ -128,7 +143,7 @@ const HEADERS = {
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: https://newsite.prezlab.com https://*.fbcdn.net https://tpc.googlesyndication.com; form-action 'self'; base-uri 'none'",
+    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data: https://newsite.prezlab.com https://*.fbcdn.net https://tpc.googlesyndication.com; form-action 'self'; frame-src 'self'; base-uri 'none'",
     'x-robots-tag': 'noindex, nofollow',
     };
 function send(res, status, body, headers = {}) {
@@ -258,6 +273,8 @@ const CSS2 = `
 .brand .tools { justify-content:flex-end; gap:14px; }
 .stamp { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 0; font-size:13px; color:var(--muted); }
 .stamp time { color:var(--fg); font-weight:600; }
+.wrap:has(.docframe) .nav.main { position:static; }
+.docframe { display:block; width:100%; height:calc(100vh - 24px); min-height:640px; scroll-margin-top:12px; border:1px solid rgba(182,237,243,.25); border-radius:12px; background:#fff; }
 .stamp .dot { width:8px; height:8px; border-radius:50%; background:#8EF0B4; box-shadow:0 0 0 0 rgba(142,240,180,.6); animation:pulse 2.4s ease-out infinite; flex:none; }
 @keyframes pulse { to { box-shadow:0 0 0 9px rgba(142,240,180,0); } }
 @media (max-width:700px) { .byline { text-align:left; flex-basis:100%; order:3; } }
@@ -589,7 +606,7 @@ function table(head, rows, empty = 'Nothing in this period.') {
 }
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
-const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors']];
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors'], ['/productization', 'Productization Ideas']];
 const toggle = (id, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" data-toggle="${id}"${extra}><span class="switch-track" aria-hidden="true"><span class="switch-water"></span><span class="switch-bubble"></span></span><span>${esc(label)}</span></label>`;
 const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 // "Last updated" line. Set just before a page is built, used once by that page.
@@ -1707,6 +1724,17 @@ const server = http.createServer(async (req, res) => {
         } catch (e) { console.error(`[visitors] ${e.message}`); return send(res, 502, orgPage(null, null, null, vdays, 'the visitor data could not be reached')); }
       }
       return redirect(res, '/visitors');
+    }
+    if (url.pathname === '/productization/doc') {
+      if (!PRODUCT) return send(res, 404, page('Not found', '<div class="wrap"><p>Not found.</p></div>'));
+      return send(res, 200, PRODUCT.html, { 'content-security-policy': PRODUCT.csp, 'x-frame-options': 'SAMEORIGIN' });
+    }
+    if (url.pathname === '/productization') {
+      STAMP = '<p class="stamp"><span class="dot" aria-hidden="true"></span>Working draft dated <time datetime="2026-12-23">23 Dec 2026</time> · A fixed document, shown as written; it does not update</p>';
+      const body = PRODUCT
+        ? `<p class="note"><a href="/productization/doc" target="_blank" rel="noopener">Open in its own tab</a></p><iframe class="docframe" src="/productization/doc" title="What Prezlab should sell in 2027 and beyond"></iframe>`
+        : '<div class="card"><p class="empty">This document is not set up on this server yet.</p></div>';
+      return send(res, 200, shell('/productization', days, client, 'Productization Ideas', 'What Prezlab should sell in 2027 and beyond, based on what seven big consulting firms say organisations need.', body, true));
     }
     if (url.pathname === '/competitor-ads') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
