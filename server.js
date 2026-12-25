@@ -252,6 +252,8 @@ const CSS2 = `
 .src { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
 .src a { font-size:13px; font-weight:600; }
 .move { font-weight:600; white-space:nowrap; }
+.subhead { margin:22px 0 10px; font-size:15px; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
+.more li { line-height:1.5; }
 .byline { margin:0; font-size:12px; letter-spacing:.02em; color:var(--muted); opacity:.85; text-align:right; }
 .brand .tools { justify-content:flex-end; gap:14px; }
 .stamp { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:8px 0 0; font-size:13px; color:var(--muted); }
@@ -1088,12 +1090,51 @@ function promptsPage(days, client, res, market) {
   const sourceCard = srcs.length ? `<div class="card"><h2>Sites ChatGPT cites</h2><p class="note">The pages it drew on for these answers. Being listed or mentioned on the sites near the top helps you get named.</p>${table(
     [['Site'], ['Prompts citing it', 1]],
     srcs.map((x) => [x.domain === site || x.domain.endsWith(`.${site}`) ? `<b>${esc(x.domain)}</b> <span class="tag">You</span>` : esc(x.domain), num(x.prompts)]))}${checkedList}</div>` : '';
+  // Why did ChatGPT pick them? Look at the prompts that named competitors but not us, and at what it cited there.
+  const lost = done.filter((p) => !p.mentioned && grouped(p).keys.some((k) => !isOurBrand(k)));
+  const won = done.filter((p) => p.mentioned);
+  const hostKey = (d) => String(d || '').toLowerCase().replace(/^www\./, '').split('.')[0].replace(/[^a-z0-9]/g, '');
+  const ownedBy = (domain, p) => { const h = hostKey(domain); if (h.length < 4) return null; const g = grouped(p); const i = g.keys.findIndex((k) => { const kk = k.replace(/[^a-z0-9]/g, ''); return kk.length >= 4 && (h.includes(kk) || kk.includes(h)); }); return i >= 0 ? g.labels[i] : null; };
+  const httpsLink = (u, text) => { try { const x = new URL(String(u || '')); return x.protocol === 'https:' ? `<a href="${esc(x.href)}" rel="noopener noreferrer" target="_blank">${esc(text)}</a>` : esc(text); } catch { return esc(text); } };
+  const srcMap = new Map();
+  for (const p of lost) {
+    const seen = new Set();
+    for (const sc of p.sources || []) {
+      const dom = String(sc.domain || '').toLowerCase(); if (!dom || seen.has(dom)) continue; seen.add(dom);
+      const row = srcMap.get(dom) || { domain: dom, lost: 0, owner: null, url: sc.url, title: sc.title, rivals: new Map() };
+      row.lost++; row.owner = row.owner || ownedBy(dom, p);
+      grouped(p).labels.forEach((label, i) => { const k = grouped(p).keys[i]; if (isOurBrand(k)) return; const t = row.rivals.get(k) || [label, 0]; t[1]++; row.rivals.set(k, t); });
+      srcMap.set(dom, row);
+    }
+  }
+  const wonCount = (dom) => won.filter((p) => (p.sources || []).some((x) => String(x.domain || '').toLowerCase() === dom)).length;
+  const srcRows = [...srcMap.values()].map((r) => ({ ...r, won: wonCount(r.domain) })).sort((x, y) => y.lost - x.lost || x.won - y.won);
+  const third = srcRows.filter((r) => !r.owner).slice(0, 15);
+  const own = srcRows.filter((r) => r.owner).slice(0, 8);
+  const rivalTally = new Map();
+  for (const p of lost) grouped(p).labels.forEach((label, i) => { const k = grouped(p).keys[i]; if (isOurBrand(k)) return; const t = rivalTally.get(k) || { label, n: 0 }; t.n++; rivalTally.set(k, t); });
+  const topRivals = [...rivalTally.values()].sort((x, y) => y.n - x.n).slice(0, 4);
+  const verdict = (r) => (r.won ? `<span class="dim">Also cited in ${num(r.won)} ${r.won === 1 ? 'prompt' : 'prompts'} that name you</span>` : '<span class="move down">Never cited when you are named</span>');
+  const lostList = `<details class="more"><summary>Show the ${num(lost.length)} prompts and what ChatGPT cited for each</summary><ol>${lost.map((p) => { const g = grouped(p); return `<li><span dir="auto"><b>${esc(p.prompt)}</b></span> <span class="dim">· ${esc(MARKET_NAMES[p.market] || p.market)}</span><br><span class="dim">Named:</span> ${esc(g.labels.filter((_, i) => !isOurBrand(g.keys[i])).slice(0, 8).join(', ') || '—')}<br><span class="dim">Cited:</span> ${(p.sources || []).slice(0, 10).map((x) => httpsLink(x.url, x.domain)).join(', ') || '<span class="dim">no sources shown</span>'}</li>`; }).join('')}</ol></details>`;
+  const whyCard = !done.length ? '' : !lost.length
+    ? `<div class="card"><h2>Why did ChatGPT pick them?</h2><p class="empty">There are no checked prompts${market === 'all' ? '' : ' in this market'} where ChatGPT named competitors and left ${esc(client.name)} out.</p></div>`
+    : `<div class="card"><h2>Why did ChatGPT pick them?</h2>
+      <p class="lede">In <b>${num(lost.length)} of ${num(done.length)}</b> prompts, ChatGPT named competitors and not ${esc(client.name)}.${topRivals.length ? ` It most often named ${esc(topRivals.map((r) => `${r.label} (${r.n})`).join(', '))}.` : ''}</p>
+      <p class="note">These are the sites it drew on for those answers. The ones that never appear when you are named are the clearest gaps: directories, rankings and articles where competitors are listed and you may not be.</p>
+      <h3 class="subhead">Sites to get listed or mentioned on</h3>
+      ${table([['Site'], ['Prompts you lost that cite it', 1], ['Competitors named there'], ['Where you stand']],
+        third.map((r) => [httpsLink(r.url, r.domain), num(r.lost), esc([...r.rivals.values()].sort((x, y) => y[1] - x[1]).slice(0, 3).map((x) => x[0]).join(', ')), verdict(r)]),
+        'ChatGPT showed no third-party sources for these prompts.')}
+      ${own.length ? `<h3 class="subhead">Competitors' own pages it cited</h3><p class="note">Where ChatGPT quoted a competitor's site directly. Worth reading to see what those pages say that yours do not.</p>${table([['Page'], ['Competitor'], ['Prompts', 1]], own.map((r) => [httpsLink(r.url, r.title ? `${r.domain}: ${String(r.title).slice(0, 70)}` : r.domain), esc(r.owner), num(r.lost)]))}` : ''}
+      ${lostList}
+      <p class="note">ChatGPT's answers vary between asks, and a cited site did not necessarily decide the answer. Treat this as a list of leads to check, not proof.</p></div>`;
   const body = `${marketPills('/chatgpt', market, days)}${notice}
     <div class="tiles">${tile('Prompts tracked', num(rows.length))}${tile('Mentioned in', done.length ? `${num(mentioned.length)} of ${num(done.length)}` : '—')}${tile('Mention rate', done.length ? pct(mentioned.length / done.length, 0) : '—')}${tile('Site cited as a source', done.length ? num(done.filter((p) => p.cited).length) : '—')}${tile('Average place when named', placed.length ? dec(placed.reduce((a, p) => a + placeOf(p), 0) / placed.length) : '—')}</div>
     <div class="card"><h2>Prompts</h2><p class="note">Place is the order in which ChatGPT named ${esc(client.name)} among the companies in its answer. ChatGPT's answers vary from one ask to the next, so treat a single month as a sample.</p>${table(
     [['Prompt'], ...(market === 'all' ? [['Market']] : []), ['Result'], ['Place', 1], ['Source cited'], ['Since last month'], ['Other companies named']],
     rows.map((p) => [`<span dir="auto">${esc(p.prompt)}</span>`, ...(market === 'all' ? [esc(MARKET_NAMES[p.market] || p.market)] : []), state(p), placeOf(p) != null ? num(placeOf(p)) : '<span class="dim">—</span>', p.status === 'done' ? (p.cited ? 'Yes' : 'No') : '<span class="dim">—</span>', trend(p), others(p)]),
     'No prompts in this market.')}</div>
+    ${whyCard}
     <div class="two">${brandCard}${sourceCard}</div>`;
   return shell('/chatgpt', days, client, title, lede, body, true);
 }
