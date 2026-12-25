@@ -28,6 +28,7 @@ const CRUSTDATA_KEY = process.env.CRUSTDATA_API_KEY || '';
 const DOCS = [
   { path: '/productization', file: 'productization.enc', nav: 'Productization Ideas', title: 'What Prezlab should sell in 2027 and beyond', lede: 'What Prezlab should sell in 2027 and beyond, based on what seven big consulting firms say organisations need.', dated: ['2026-12-23', '23 Dec 2026', 'Working draft dated'] },
   { path: '/youtube-partners', file: 'youtube-partners.enc', nav: 'YouTube Partners', title: 'Prezlab YouTube partners and ad placements', lede: 'YouTube channels that reach Prezlab\'s buyers: partner candidates, sponsorships and Google Ads placements.', dated: ['2026-12-17', '17 Dec 2026', 'Built'], webFonts: true },
+  { path: '/keyword-map', file: 'keyword-map.enc', nav: 'Keyword Map', title: 'Prezlab new website keyword map', lede: 'Keywords and People Also Ask questions sorted into the pages of the new website, with search volume and CPC for the UAE, KSA and USA.', dated: ['2026-12-25', '25 Dec 2026', 'Researched'], webFonts: true },
 ].map((doc) => {
   const key = process.env.PRODUCTIZATION_KEY || '';
   if (!/^[a-f0-9]{64}$/.test(key)) return doc;
@@ -609,7 +610,7 @@ function table(head, rows, empty = 'Nothing in this period.') {
 }
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
-const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors'], ['/productization', 'Productization Ideas'], ['/youtube-partners', 'YouTube Partners']];
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors'], ['/productization', 'Productization Ideas'], ['/youtube-partners', 'YouTube Partners'], ['/keyword-map', 'Keyword Map']];
 const toggle = (id, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" data-toggle="${id}"${extra}><span class="switch-track" aria-hidden="true"><span class="switch-water"></span><span class="switch-bubble"></span></span><span>${esc(label)}</span></label>`;
 const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 // "Last updated" line. Set just before a page is built, used once by that page.
@@ -1736,7 +1737,7 @@ const server = http.createServer(async (req, res) => {
     if (docTab) {
       STAMP = `<p class="stamp"><span class="dot" aria-hidden="true"></span>${esc(docTab.dated[2])} <time datetime="${docTab.dated[0]}">${esc(docTab.dated[1])}</time> · A fixed document, shown as written; it does not update</p>`;
       const body = docTab.html
-        ? `<p class="note"><a href="${docTab.path}/doc" target="_blank" rel="noopener">Open in its own tab</a></p><iframe class="docframe" src="${docTab.path}/doc" title="${esc(docTab.title)}"></iframe>`
+        ? `<p class="note"><a href="${docTab.path}/doc" target="_blank" rel="noopener">Open in its own tab</a></p><iframe class="docframe" allow="clipboard-write" src="${docTab.path}/doc" title="${esc(docTab.title)}"></iframe>`
         : '<div class="card"><p class="empty">This document is not set up on this server yet.</p></div>';
       return send(res, 200, shell(docTab.path, days, client, docTab.nav, docTab.lede, body, true));
     }
