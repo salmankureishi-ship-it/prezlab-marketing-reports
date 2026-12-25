@@ -24,21 +24,24 @@ const REPORT_URL = process.env.REPORT_URL || '';
 const REPORT_KEY = process.env.REPORT_KEY || '';
 const VPERIODS = [7, 30, 90];
 const CRUSTDATA_KEY = process.env.CRUSTDATA_API_KEY || '';
-// The "Productization Ideas" document is kept encrypted in the repository (the repository is public) and opened with a key held only in the host's settings.
-const PRODUCT = (() => {
+// Documents shown as tabs. Each is kept encrypted in the repository (the repository is public) and opened with a key held only in the host's settings.
+const DOCS = [
+  { path: '/productization', file: 'productization.enc', nav: 'Productization Ideas', title: 'What Prezlab should sell in 2027 and beyond', lede: 'What Prezlab should sell in 2027 and beyond, based on what seven big consulting firms say organisations need.', dated: ['2026-12-23', '23 Dec 2026', 'Working draft dated'] },
+  { path: '/youtube-partners', file: 'youtube-partners.enc', nav: 'YouTube Partners', title: 'Prezlab YouTube partners and ad placements', lede: 'YouTube channels that reach Prezlab\'s buyers: partner candidates, sponsorships and Google Ads placements.', dated: ['2026-12-17', '17 Dec 2026', 'Built'], webFonts: true },
+].map((doc) => {
   const key = process.env.PRODUCTIZATION_KEY || '';
-  if (!/^[a-f0-9]{64}$/.test(key)) return null;
+  if (!/^[a-f0-9]{64}$/.test(key)) return doc;
   try {
-    const raw = require('fs').readFileSync(require('path').join(__dirname, 'data', 'productization.enc'));
-    const d = require('crypto').createDecipheriv('aes-256-gcm', Buffer.from(key, 'hex'), raw.subarray(0, 12));
+    const raw = fs.readFileSync(path.join(__dirname, 'data', doc.file));
+    const d = crypto.createDecipheriv('aes-256-gcm', Buffer.from(key, 'hex'), raw.subarray(0, 12));
     d.setAuthTag(raw.subarray(12, 28));
-    const html = require('zlib').gunzipSync(Buffer.concat([d.update(raw.subarray(28)), d.final()]));
-    const text = html.toString('utf8');
-    const a = text.indexOf('<script>'); const b = text.indexOf('</script>', a);
-    const hash = a >= 0 && b > a ? `'sha256-${require('crypto').createHash('sha256').update(text.slice(a + 8, b), 'utf8').digest('base64')}'` : "'none'";
-    return { html, csp: `default-src 'none'; script-src ${hash}; style-src 'unsafe-inline'; font-src data:; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'` };
-  } catch (e) { console.error(`[productization] could not open the document: ${e.message}`); return null; }
-})();
+    const html = require('node:zlib').gunzipSync(Buffer.concat([d.update(raw.subarray(28)), d.final()]));
+    // Only the page's own scripts may run: each is allowed by its exact fingerprint.
+    const hashes = [...html.toString('utf8').matchAll(/<script(?![^>]*\btype="application\/json")[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+    const csp = `default-src 'none'; script-src ${hashes.join(' ') || "'none'"}; style-src 'unsafe-inline'${doc.webFonts ? ' https://fonts.googleapis.com' : ''}; font-src data:${doc.webFonts ? ' https://fonts.gstatic.com' : ''}; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'`;
+    return { ...doc, html, csp };
+  } catch (e) { console.error(`[docs] could not open ${doc.file}: ${e.message}`); return doc; }
+});
 const CRUSTDATA_BASE = process.env.CRUSTDATA_BASE || 'https://api.crustdata.com';
 const SEO_URL = process.env.SEO_URL || '';
 const SEO_KEY = process.env.SEO_KEY || '';
@@ -606,7 +609,7 @@ function table(head, rows, empty = 'Nothing in this period.') {
 }
 const failed = (title, res) => `<div class="card"><h2>${esc(title)}</h2><p class="error" role="alert">Couldn't load this data: ${esc(res.error)}.</p><p class="note">The rest of the page is unaffected. Try again in a minute.</p></div>`;
 
-const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors'], ['/productization', 'Productization Ideas']];
+const NAV = [['/', 'Overview'], ['/ga4', 'GA4'], ['/search-console', 'Search Console'], ['/google-ads', 'Google Ads'], ['/meta-ads', 'Meta Ads'], ['/rankings', 'Keyword rankings'], ['/chatgpt', 'ChatGPT prompts'], ['/competitor-ads', 'Competitor ads'], ['/visitors', 'Website visitors'], ['/productization', 'Productization Ideas'], ['/youtube-partners', 'YouTube Partners']];
 const toggle = (id, label, extra = '') => `<label class="switch"><input type="checkbox" role="switch" data-toggle="${id}"${extra}><span class="switch-track" aria-hidden="true"><span class="switch-water"></span><span class="switch-bubble"></span></span><span>${esc(label)}</span></label>`;
 const navHtml = (path, days) => `<nav class="nav main" aria-label="Reports">${NAV.map(([href, label]) => `<a class="pill${href === path ? ' on' : ''}" href="${href}?days=${days}"${href === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 // "Last updated" line. Set just before a page is built, used once by that page.
@@ -1725,16 +1728,17 @@ const server = http.createServer(async (req, res) => {
       }
       return redirect(res, '/visitors');
     }
-    if (url.pathname === '/productization/doc') {
-      if (!PRODUCT) return send(res, 404, page('Not found', '<div class="wrap"><p>Not found.</p></div>'));
-      return send(res, 200, PRODUCT.html, { 'content-security-policy': PRODUCT.csp, 'x-frame-options': 'SAMEORIGIN' });
+    const docTab = DOCS.find((x) => url.pathname === x.path || url.pathname === `${x.path}/doc`);
+    if (docTab && url.pathname.endsWith('/doc')) {
+      if (!docTab.html) return send(res, 404, page('Not found', '<div class="wrap"><p>Not found.</p></div>'));
+      return send(res, 200, docTab.html, { 'content-security-policy': docTab.csp, 'x-frame-options': 'SAMEORIGIN' });
     }
-    if (url.pathname === '/productization') {
-      STAMP = '<p class="stamp"><span class="dot" aria-hidden="true"></span>Working draft dated <time datetime="2026-12-23">23 Dec 2026</time> · A fixed document, shown as written; it does not update</p>';
-      const body = PRODUCT
-        ? `<p class="note"><a href="/productization/doc" target="_blank" rel="noopener">Open in its own tab</a></p><iframe class="docframe" src="/productization/doc" title="What Prezlab should sell in 2027 and beyond"></iframe>`
+    if (docTab) {
+      STAMP = `<p class="stamp"><span class="dot" aria-hidden="true"></span>${esc(docTab.dated[2])} <time datetime="${docTab.dated[0]}">${esc(docTab.dated[1])}</time> · A fixed document, shown as written; it does not update</p>`;
+      const body = docTab.html
+        ? `<p class="note"><a href="${docTab.path}/doc" target="_blank" rel="noopener">Open in its own tab</a></p><iframe class="docframe" src="${docTab.path}/doc" title="${esc(docTab.title)}"></iframe>`
         : '<div class="card"><p class="empty">This document is not set up on this server yet.</p></div>';
-      return send(res, 200, shell('/productization', days, client, 'Productization Ideas', 'What Prezlab should sell in 2027 and beyond, based on what seven big consulting firms say organisations need.', body, true));
+      return send(res, 200, shell(docTab.path, days, client, docTab.nav, docTab.lede, body, true));
     }
     if (url.pathname === '/competitor-ads') {
       if (!SEO_URL || !SEO_KEY) return send(res, 503, setupPage(['SEO_URL', 'SEO_KEY']));
